@@ -337,10 +337,6 @@ class AtftManager(object):
       device_serials: The device serial numbers.
     """
     self._UpdateSerials(device_serials)
-    if not self.stable_serials:
-      self.target_devs = []
-      self.atfa_dev = None
-      return
     self._HandleSerials()
 
   @staticmethod
@@ -722,14 +718,6 @@ class AtftManager(object):
       os.remove(temp_file_name)
       target.Oem('fuse at-bootloader-vboot-key')
 
-      # After a success fuse, the status should be updated.
-      self.CheckProvisionStatus(target)
-      if not target.provision_state.bootloader_locked:
-        raise FastbootFailure('Status not updated.')
-
-      # # Another possible flow:
-      # target.Flash('sec', temp_file_name)
-      # os.remove(temp_file_name)
     except FastbootFailure as e:
       target.provision_status = ProvisionStatus.FUSEVBOOT_FAILED
       raise e
