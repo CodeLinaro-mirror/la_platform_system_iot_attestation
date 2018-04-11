@@ -61,6 +61,7 @@ class TestDeviceInfo(object):
     self.provision_status = provision_status
     self.provision_state = ProvisionState()
     self.time_set = False
+    self.at_attest_uuid = None
 
   def __eq__(self, other):
     return (self.serial_number == other.serial_number and
@@ -83,6 +84,7 @@ class AtftTest(unittest.TestCase):
   TEST_SERIAL4 = 'test-serial4'
   TEST_TEXT = 'test-text'
   TEST_TEXT2 = 'test-text2'
+  TEST_ATTEST_UUID = 'test attest uuid'
 
   def setUp(self):
     self.test_target_devs = []
@@ -930,6 +932,7 @@ class AtftTest(unittest.TestCase):
 
   def MockSuccessProvision(self, target):
     self.atfa_keys -= 1
+    self.MockSetAttestUuid(target)
 
   def MockFailedProvision(self, target):
     pass
@@ -1067,6 +1070,9 @@ class AtftTest(unittest.TestCase):
     mock_atft._Shutdown()
     mock_atft._HandleException.assert_called_once()
 
+  def MockSetAttestUuid(self, target):
+    target.at_attest_uuid = self.TEST_ATTEST_UUID
+
   # Test atft._ManualProvision
   def testManualProvision(self):
     mock_atft = MockAtft()
@@ -1076,6 +1082,7 @@ class AtftTest(unittest.TestCase):
     mock_atft._SendSucceedMessageEvent = MagicMock()
     mock_atft._HandleException = MagicMock()
     mock_atft.atft_manager.Provision = MagicMock()
+    mock_atft.atft_manager.Provision.side_effect = self.MockSetAttestUuid
     mock_atft._SendAlertEvent = MagicMock()
     mock_atft._CheckLowKeyAlert = MagicMock()
     mock_atft.atft_manager.GetTargetDevice.side_effect = (
@@ -1109,6 +1116,7 @@ class AtftTest(unittest.TestCase):
     mock_atft._SendSucceedMessageEvent = MagicMock()
     mock_atft._HandleException = MagicMock()
     mock_atft.atft_manager.Provision = MagicMock()
+    mock_atft.atft_manager.Provision.side_effect = self.MockSetAttestUuid
     mock_atft._SendAlertEvent = MagicMock()
     mock_atft._CheckLowKeyAlert = MagicMock()
     mock_atft.atft_manager.GetTargetDevice.side_effect = (
