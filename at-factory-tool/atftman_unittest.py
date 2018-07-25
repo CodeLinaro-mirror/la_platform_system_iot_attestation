@@ -22,6 +22,7 @@ from atftman import EncryptionAlgorithm
 from atftman import ProductInfo
 from atftman import ProvisionState
 from atftman import ProvisionStatus
+from atftman import SomInfo
 from fastboot_exceptions import DeviceCreationException
 from fastboot_exceptions import DeviceNotFoundException
 from fastboot_exceptions import FastbootFailure
@@ -33,6 +34,7 @@ from fastboot_exceptions import ProductNotSpecifiedException
 from mock import call
 from mock import MagicMock
 from mock import patch
+import os
 
 files = []
 
@@ -104,6 +106,7 @@ class AtftManTest(unittest.TestCase):
     self.configs['ATFA_REBOOT_TIMEOUT'] = 30
     self.configs['DEFAULT_KEY_THRESHOLD'] = 100
     self.configs['COMPATIBLE_ATFA_VERSION'] = 10
+    self.configs['UNLOCK_CREDENTIAL'] = None
 
   # Test ProvisionStatus
   def GetAllProvisionStatus(self):
@@ -123,7 +126,10 @@ class AtftManTest(unittest.TestCase):
             ProvisionStatus.LOCKAVB_FAILED,
             ProvisionStatus.PROVISION_ING,
             ProvisionStatus.PROVISION_SUCCESS,
-            ProvisionStatus.PROVISION_FAILED]
+            ProvisionStatus.PROVISION_FAILED,
+            ProvisionStatus.UNLOCKAVB_ING,
+            ProvisionStatus.UNLOCKAVB_SUCCESS,
+            ProvisionStatus.UNLOCKAVB_FAILED]
 
   def testProvisionStatus(self):
     status_list = self.GetAllProvisionStatus()
@@ -165,8 +171,8 @@ class AtftManTest(unittest.TestCase):
   def MockAddNewAtfa(self, serial, atft, mock_fastboot):
     mock_fastboot(self)
     atft._serial_mapper.refresh_serial_map()
-    atft.atfa_dev = atftman.DeviceInfo(
-        MagicMock(), serial, atft._serial_mapper.get_location(serial))
+    atft._atfa_dev_manager.SetATFADevice(atftman.DeviceInfo(
+        MagicMock(), serial, atft._serial_mapper.get_location(serial)))
 
   @patch('threading.Timer')
   @patch('__main__.AtftManTest.FastbootDeviceTemplate.ListDevices')
@@ -185,7 +191,8 @@ class AtftManTest(unittest.TestCase):
     atft_manager.ListDevices()
     # After adding a new target device, need to check its status.
     atft_manager.CheckProvisionStatus.assert_called_once()
-    self.assertEqual(atft_manager.atfa_dev.serial_number, self.ATFA_TEST_SERIAL)
+    self.assertEqual(
+        atft_manager.GetATFADevice().serial_number, self.ATFA_TEST_SERIAL)
     self.assertEqual(1, len(atft_manager.target_devs))
     self.assertEqual(atft_manager.target_devs[0].serial_number,
                      self.TEST_SERIAL)
@@ -211,7 +218,8 @@ class AtftManTest(unittest.TestCase):
       atft_manager.ListDevices()
     # After adding a new target device, need to check its status.
     atft_manager.CheckProvisionStatus.assert_called_once()
-    self.assertEqual(atft_manager.atfa_dev.serial_number, self.ATFA_TEST_SERIAL)
+    self.assertEqual(
+        atft_manager.GetATFADevice().serial_number, self.ATFA_TEST_SERIAL)
     self.assertEqual(0, len(atft_manager.target_devs))
 
   @patch('threading.Timer')
@@ -227,7 +235,8 @@ class AtftManTest(unittest.TestCase):
     mock_list_devices.return_value = [self.ATFA_TEST_SERIAL]
     atft_manager.ListDevices()
     atft_manager.ListDevices()
-    self.assertEqual(atft_manager.atfa_dev.serial_number, self.ATFA_TEST_SERIAL)
+    self.assertEqual(
+        atft_manager.GetATFADevice().serial_number, self.ATFA_TEST_SERIAL)
     self.assertEqual(0, len(atft_manager.target_devs))
 
   @patch('threading.Timer')
@@ -239,7 +248,8 @@ class AtftManTest(unittest.TestCase):
     mock_list_devices.return_value = [self.TEST_SERIAL]
     atft_manager.ListDevices()
     atft_manager.ListDevices()
-    self.assertEqual(atft_manager.atfa_dev, None)
+    self.assertEqual(
+        atft_manager.GetATFADevice(), None)
     self.assertEqual(1, len(atft_manager.target_devs))
     self.assertEqual(atft_manager.target_devs[0].serial_number,
                      self.TEST_SERIAL)
@@ -253,7 +263,7 @@ class AtftManTest(unittest.TestCase):
     mock_list_devices.return_value = [self.TEST_SERIAL, self.TEST_SERIAL2]
     atft_manager.ListDevices()
     atft_manager.ListDevices()
-    self.assertEqual(atft_manager.atfa_dev, None)
+    self.assertEqual(atft_manager.GetATFADevice(), None)
     self.assertEqual(2, len(atft_manager.target_devs))
     self.assertEqual(atft_manager.target_devs[0].serial_number,
                      self.TEST_SERIAL)
@@ -277,7 +287,7 @@ class AtftManTest(unittest.TestCase):
     mock_fastboot.ListDevices.return_value = [self.TEST_SERIAL]
     atft_manager.ListDevices()
     atft_manager.ListDevices()
-    self.assertEqual(atft_manager.atfa_dev, None)
+    self.assertEqual(atft_manager.GetATFADevice(), None)
     self.assertEqual(1, len(atft_manager.target_devs))
     self.assertEqual(atft_manager.target_devs[0].serial_number,
                      self.TEST_SERIAL)
@@ -302,7 +312,8 @@ class AtftManTest(unittest.TestCase):
     ]
     atft_manager.ListDevices()
     atft_manager.ListDevices()
-    self.assertEqual(atft_manager.atfa_dev.serial_number, self.ATFA_TEST_SERIAL)
+    self.assertEqual(
+        atft_manager.GetATFADevice().serial_number, self.ATFA_TEST_SERIAL)
     self.assertEqual(1, len(atft_manager.target_devs))
     self.assertEqual(
         atft_manager.target_devs[0].serial_number, self.TEST_SERIAL)
@@ -326,7 +337,8 @@ class AtftManTest(unittest.TestCase):
     ]
     atft_manager.ListDevices()
     atft_manager.ListDevices()
-    self.assertEqual(atft_manager.atfa_dev.serial_number, self.ATFA_TEST_SERIAL)
+    self.assertEqual(
+        atft_manager.GetATFADevice().serial_number, self.ATFA_TEST_SERIAL)
     self.assertEqual(1, len(atft_manager.target_devs))
     self.assertEqual(
         atft_manager.target_devs[0].serial_number, self.TEST_SERIAL)
@@ -352,7 +364,7 @@ class AtftManTest(unittest.TestCase):
     ]
     atft_manager.ListDevices()
     atft_manager.ListDevices()
-    self.assertEqual(atft_manager.atfa_dev, None)
+    self.assertEqual(atft_manager.GetATFADevice(), None)
     self.assertEqual(2, len(atft_manager.target_devs))
     self.assertEqual(
         atft_manager.target_devs[0].serial_number, self.TEST_SERIAL)
@@ -384,7 +396,8 @@ class AtftManTest(unittest.TestCase):
     self.assertEqual(0, len(atft_manager.target_devs))
     # Second refresh, TEST_SERIAL2 should be added
     atft_manager.ListDevices()
-    self.assertEqual(self.ATFA_TEST_SERIAL, atft_manager.atfa_dev.serial_number)
+    self.assertEqual(
+        self.ATFA_TEST_SERIAL, atft_manager.GetATFADevice().serial_number)
     self.assertEqual(1, len(atft_manager.target_devs))
     self.assertEqual(atft_manager.target_devs[0].serial_number,
                      self.TEST_SERIAL2)
@@ -408,7 +421,7 @@ class AtftManTest(unittest.TestCase):
     atft_manager.ListDevices()
     mock_fastboot.ListDevices.return_value = [self.TEST_SERIAL]
     atft_manager.ListDevices()
-    self.assertEqual(None, atft_manager.atfa_dev)
+    self.assertEqual(None, atft_manager.GetATFADevice())
     self.assertEqual(2, mock_fastboot.call_count)
     self.assertEqual(atft_manager.target_devs[0].serial_number,
                      self.TEST_SERIAL)
@@ -514,7 +527,8 @@ class AtftManTest(unittest.TestCase):
     ]
     atft_manager.ListDevices()
     atft_manager.ListDevices()
-    self.assertEqual(atft_manager.atfa_dev.location, self.TEST_LOCATION)
+    self.assertEqual(
+        atft_manager.GetATFADevice().location, self.TEST_LOCATION)
     self.assertEqual(atft_manager.target_devs[0].location, self.TEST_LOCATION2)
 
   # Test _SortTargetDevices
@@ -728,25 +742,36 @@ class AtftManTest(unittest.TestCase):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
     mock_atfa_dev = MagicMock()
-    atft_manager.atfa_dev = mock_atfa_dev
-    test_atfa_device_manager = atftman.AtfaDeviceManager(atft_manager)
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
     atft_manager.product_info = MagicMock()
     atft_manager.product_info.product_id = self.TEST_ID
     mock_atfa_dev.Oem.return_value = 'TEST\n(bootloader) 100\nTEST'
-    test_atfa_device_manager.UpdateKeysLeft()
+    atft_manager.UpdateATFAKeysLeft(False)
     mock_atfa_dev.Oem.assert_called_once_with('num-keys ' + self.TEST_ID, True)
+    self.assertEqual(100, atft_manager.GetCachedATFAKeysLeft())
+
+  def UpdateKeysLeftSom(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa_dev = MagicMock()
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
+    atft_manager.som_info = MagicMock()
+    atft_manager.som_info.som_id = self.TEST_ID
+    mock_atfa_dev.Oem.return_value = 'TEST\n(bootloader) 100\nTEST'
+    atft_manager.UpdateATFAKeysLeft(True)
+    mock_atfa_dev.Oem.assert_called_once_with('num-som-keys ' + self.TEST_ID,
+                                              True)
     self.assertEqual(100, atft_manager.GetCachedATFAKeysLeft())
 
   def testUpdateKeysLeftCRLF(self):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
     mock_atfa_dev = MagicMock()
-    atft_manager.atfa_dev = mock_atfa_dev
-    test_atfa_device_manager = atftman.AtfaDeviceManager(atft_manager)
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
     atft_manager.product_info = MagicMock()
     atft_manager.product_info.product_id = self.TEST_ID
     mock_atfa_dev.Oem.return_value = 'TEST\r\n(bootloader) 100\r\nTEST'
-    test_atfa_device_manager.UpdateKeysLeft()
+    atft_manager.UpdateATFAKeysLeft(False)
     mock_atfa_dev.Oem.assert_called_once_with('num-keys ' + self.TEST_ID, True)
     self.assertEqual(100, atft_manager.GetCachedATFAKeysLeft())
 
@@ -754,59 +779,109 @@ class AtftManTest(unittest.TestCase):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
     mock_atfa_dev = MagicMock()
-    atft_manager.atfa_dev = mock_atfa_dev
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
     atft_manager.product_info = None
-    test_atfa_device_manager = atftman.AtfaDeviceManager(atft_manager)
     mock_atfa_dev.Oem.return_value = 'TEST\r\n(bootloader) 100\r\nTEST'
     with self.assertRaises(ProductNotSpecifiedException):
-      test_atfa_device_manager.UpdateKeysLeft()
+      atft_manager.UpdateATFAKeysLeft(False)
 
   def testUpdateKeysLeftNoATFA(self):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
-    atft_manager.atfa_dev = None
+    atft_manager._atfa_dev_manager.SetATFADevice(None)
     atft_manager.product_info = MagicMock()
     atft_manager.product_info.product_id = self.TEST_ID
-    test_atfa_device_manager = atftman.AtfaDeviceManager(atft_manager)
     with self.assertRaises(DeviceNotFoundException):
-      test_atfa_device_manager.UpdateKeysLeft()
+      atft_manager.UpdateATFAKeysLeft(False)
 
   def testUpdateKeysLeftInvalidFormat(self):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
     mock_atfa_dev = MagicMock()
-    atft_manager.atfa_dev = mock_atfa_dev
-    test_atfa_device_manager = atftman.AtfaDeviceManager(atft_manager)
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
     atft_manager.product_info = MagicMock()
     atft_manager.product_info.product_id = self.TEST_ID
     mock_atfa_dev.Oem.return_value = 'TEST\nTEST'
     with self.assertRaises(FastbootFailure):
-      test_atfa_device_manager.UpdateKeysLeft()
+      atft_manager.UpdateATFAKeysLeft(False)
 
   def testUpdateKeysLeftInvalidNumber(self):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
     mock_atfa_dev = MagicMock()
-    atft_manager.atfa_dev = mock_atfa_dev
-    test_atfa_device_manager = atftman.AtfaDeviceManager(atft_manager)
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
     atft_manager.product_info = MagicMock()
     atft_manager.product_info.product_id = self.TEST_ID
     mock_atfa_dev.Oem.return_value = 'TEST\n(bootloader) abcd\nTEST'
     with self.assertRaises(FastbootFailure):
-      test_atfa_device_manager.UpdateKeysLeft()
+      atft_manager.UpdateATFAKeysLeft(False)
 
   def testUpdateKeysLeftNoMatchingProduct(self):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
     mock_atfa_dev = MagicMock()
-    atft_manager.atfa_dev = mock_atfa_dev
-    test_atfa_device_manager = atftman.AtfaDeviceManager(atft_manager)
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
     atft_manager.product_info = MagicMock()
     atft_manager.product_info.product_id = self.TEST_ID
     mock_atfa_dev.Oem.side_effect = FastbootFailure(
         'No matching available products')
-    test_atfa_device_manager.UpdateKeysLeft()
+    atft_manager.UpdateATFAKeysLeft(False)
     self.assertEqual(0, mock_atfa_dev.keys_left)
+
+  def testUpdateKeysLeftNoMatchingSoM(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa_dev = MagicMock()
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
+    atft_manager.som_info = MagicMock()
+    atft_manager.som_info.som_id = self.TEST_ID
+    mock_atfa_dev.Oem.side_effect = FastbootFailure(
+        'No matching available SoMs')
+    atft_manager.UpdateATFAKeysLeft(True)
+    self.assertEqual(0, mock_atfa_dev.keys_left)
+
+  # Test AtfaDeviceManager.PurgeKey
+  def testPurgeKeyProduct(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa_dev = MagicMock()
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
+    atft_manager.product_info = MagicMock()
+    atft_manager.product_info.product_id = self.TEST_ID
+    atft_manager.PurgeATFAKey(False)
+    mock_atfa_dev.Oem.assert_called_once_with('purge ' + self.TEST_ID)
+
+  def testPurgeKeySoM(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa_dev = MagicMock()
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
+    atft_manager.som_info = MagicMock()
+    atft_manager.som_info.som_id = self.TEST_ID
+    atft_manager.PurgeATFAKey(True)
+    mock_atfa_dev.Oem.assert_called_once_with('purge-som ' + self.TEST_ID)
+
+  def testPurgeKeyProductNotSelected(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa_dev = MagicMock()
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
+    atft_manager.product_info = None
+    atft_manager.som_info = None
+    with self.assertRaises(ProductNotSpecifiedException):
+      atft_manager.PurgeATFAKey(False)
+    mock_atfa_dev.Oem.assert_not_called()
+
+  def testPurgeKeySoMNotSelected(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa_dev = MagicMock()
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa_dev)
+    atft_manager.product_info = None
+    atft_manager.som_info = None
+    with self.assertRaises(ProductNotSpecifiedException):
+      atft_manager.PurgeATFAKey(True)
+    mock_atfa_dev.Oem.assert_not_called()
 
   # Test AtftManager.CheckProvisionStatus
   def MockGetVar(self, variable):
@@ -944,7 +1019,7 @@ class AtftManTest(unittest.TestCase):
     self.assertEqual(False, mock_device.provision_state.bootloader_locked)
     self.assertEqual(False, mock_device.provision_state.avb_perm_attr_set)
     self.assertEqual(False, mock_device.provision_state.avb_locked)
-    self.assertEqual(False, mock_device.provision_state.provisioned)
+    self.assertEqual(False, mock_device.provision_state.product_provisioned)
 
     # Attestation key provisioned
     self.status_map['at-attest-uuid'] = self.TEST_UUID
@@ -952,7 +1027,7 @@ class AtftManTest(unittest.TestCase):
     self.assertEqual(False, mock_device.provision_state.bootloader_locked)
     self.assertEqual(False, mock_device.provision_state.avb_perm_attr_set)
     self.assertEqual(False, mock_device.provision_state.avb_locked)
-    self.assertEqual(True, mock_device.provision_state.provisioned)
+    self.assertEqual(True, mock_device.provision_state.product_provisioned)
 
     # AVB locked and attestation key provisioned
     self.status_map['at-vboot-state'] = (
@@ -967,7 +1042,7 @@ class AtftManTest(unittest.TestCase):
     self.assertEqual(False, mock_device.provision_state.bootloader_locked)
     self.assertEqual(False, mock_device.provision_state.avb_perm_attr_set)
     self.assertEqual(True, mock_device.provision_state.avb_locked)
-    self.assertEqual(True, mock_device.provision_state.provisioned)
+    self.assertEqual(True, mock_device.provision_state.product_provisioned)
     self.assertEqual(ProvisionStatus.PROVISION_SUCCESS,
                      mock_device.provision_status)
 
@@ -984,7 +1059,7 @@ class AtftManTest(unittest.TestCase):
     self.assertEqual(False, mock_device.provision_state.bootloader_locked)
     self.assertEqual(True, mock_device.provision_state.avb_perm_attr_set)
     self.assertEqual(False, mock_device.provision_state.avb_locked)
-    self.assertEqual(False, mock_device.provision_state.provisioned)
+    self.assertEqual(False, mock_device.provision_state.product_provisioned)
 
     # All status set
     self.status_map['at-vboot-state'] = (
@@ -999,28 +1074,162 @@ class AtftManTest(unittest.TestCase):
     self.assertEqual(True, mock_device.provision_state.bootloader_locked)
     self.assertEqual(True, mock_device.provision_state.avb_perm_attr_set)
     self.assertEqual(True, mock_device.provision_state.avb_locked)
-    self.assertEqual(True, mock_device.provision_state.provisioned)
+    self.assertEqual(True, mock_device.provision_state.product_provisioned)
     self.assertEqual(ProvisionStatus.PROVISION_SUCCESS,
                      mock_device.provision_status)
+
+  @patch('os.path.getsize')
+  @patch('os.unlink')
+  @patch('tempfile.NamedTemporaryFile')
+  def testCheckSomStatusNotProvisioned(
+      self, mock_create_temp_file, mock_delete_file, mock_get_size):
+    self.status_map = {}
+    self.status_map['at-vboot-state'] = (
+        '(bootloader) bootloader-locked: 0\n'
+        '(bootloader) bootloader-min-versions: -1,0,3\n'
+        '(bootloader) avb-perm-attr-set: 0\n'
+        '(bootloader) avb-locked: 0\n'
+        '(bootloader) avb-unlock-disabled: 0\n'
+        '(bootloader) avb-min-versions: 0:1,1:1,2:1,4097 :2,4098:2\n')
+    self.status_map['at-attest-uuid'] = ''
+    self.status_map['at-attest-dh'] = '1:p256;'
+    mock_device = MagicMock()
+    mock_device.GetVar.side_effect = self.MockGetVar
+    mock_file = MagicMock()
+    mock_create_temp_file.return_value = mock_file
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa = MagicMock()
+    mock_device.provision_state = ProvisionState()
+    mock_get_size.return_value = 133
+
+    atft_manager.CheckProvisionStatus(mock_device)
+
+    mock_create_temp_file.assert_called_once()
+    mock_delete_file.assert_called_once_with(mock_file.name)
+    mock_device.GetVar.assert_called()
+    self.assertEqual(False, mock_device.provision_state.som_provisioned)
+
+  @patch('os.path.getsize')
+  @patch('os.unlink')
+  @patch('tempfile.NamedTemporaryFile')
+  def testCheckSomStatusProvisioned(
+      self, mock_create_temp_file, mock_delete_file, mock_get_size):
+    self.status_map = {}
+    self.status_map['at-vboot-state'] = (
+        '(bootloader) bootloader-locked: 1\n'
+        '(bootloader) bootloader-min-versions: -1,0,3\n'
+        '(bootloader) avb-perm-attr-set: 1\n'
+        '(bootloader) avb-locked: 0\n'
+        '(bootloader) avb-unlock-disabled: 0\n'
+        '(bootloader) avb-min-versions: 0:1,1:1,2:1,4097 :2,4098:2\n')
+    self.status_map['at-attest-uuid'] = ''
+    self.status_map['at-attest-dh'] = '1:p256;'
+    mock_device = MagicMock()
+    mock_device.GetVar.side_effect = self.MockGetVar
+    mock_file = MagicMock()
+    mock_create_temp_file.return_value = mock_file
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa = MagicMock()
+    mock_device.provision_state = ProvisionState()
+    mock_get_size.return_value = 134
+
+    atft_manager.CheckProvisionStatus(mock_device)
+
+    mock_create_temp_file.assert_called_once()
+    mock_delete_file.assert_called_once_with(mock_file.name)
+    mock_device.GetVar.assert_called()
+    self.assertEqual(True, mock_device.provision_state.som_provisioned)
+    self.assertEqual(ProvisionStatus.SOM_PROVISION_SUCCESS,
+                     mock_device.provision_status)
+
+  @patch('os.path.getsize')
+  @patch('os.unlink')
+  @patch('tempfile.NamedTemporaryFile')
+  def testCheckSomStatusProductProvisioned(
+      self, mock_create_temp_file, mock_delete_file, mock_get_size):
+    self.status_map = {}
+    self.status_map['at-vboot-state'] = (
+        '(bootloader) bootloader-locked: 0\n'
+        '(bootloader) bootloader-min-versions: -1,0,3\n'
+        '(bootloader) avb-perm-attr-set: 0\n'
+        '(bootloader) avb-locked: 0\n'
+        '(bootloader) avb-unlock-disabled: 0\n'
+        '(bootloader) avb-min-versions: 0:1,1:1,2:1,4097 :2,4098:2\n')
+    self.status_map['at-attest-uuid'] = self.TEST_UUID
+    self.status_map['at-attest-dh'] = '1:p256;'
+    mock_device = MagicMock()
+    mock_device.GetVar.side_effect = self.MockGetVar
+    mock_file = MagicMock()
+    mock_create_temp_file.return_value = mock_file
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa = MagicMock()
+    mock_device.provision_state = ProvisionState()
+    mock_device.provision_status = ProvisionStatus.PROVISION_SUCCESS
+    mock_get_size.return_value = 134
+
+    atft_manager.CheckProvisionStatus(mock_device)
+
+    mock_create_temp_file.assert_called_once()
+    mock_delete_file.assert_called_once_with(mock_file.name)
+    mock_device.GetVar.assert_called()
+    self.assertEqual(True, mock_device.provision_state.som_provisioned)
+    self.assertEqual(ProvisionStatus.PROVISION_SUCCESS,
+                     mock_device.provision_status)
+
+  @patch('os.path.getsize')
+  @patch('os.unlink')
+  @patch('tempfile.NamedTemporaryFile')
+  def testCheckSomStatusFileNotExist(
+      self, mock_create_temp_file, mock_delete_file, mock_get_size):
+    self.status_map = {}
+    self.status_map['at-vboot-state'] = (
+        '(bootloader) bootloader-locked: 0\n'
+        '(bootloader) bootloader-min-versions: -1,0,3\n'
+        '(bootloader) avb-perm-attr-set: 0\n'
+        '(bootloader) avb-locked: 0\n'
+        '(bootloader) avb-unlock-disabled: 0\n'
+        '(bootloader) avb-min-versions: 0:1,1:1,2:1,4097 :2,4098:2\n')
+    self.status_map['at-attest-uuid'] = self.TEST_UUID
+    self.status_map['at-attest-dh'] = ''
+    mock_device = MagicMock()
+    mock_device.GetVar.side_effect = self.MockGetVar
+    mock_file = MagicMock()
+    mock_create_temp_file.return_value = mock_file
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa = MagicMock()
+    mock_device.provision_state = ProvisionState()
+    mock_get_size.side_effect = os.error
+
+    atft_manager.CheckProvisionStatus(mock_device)
+
+    mock_create_temp_file.assert_called_once()
+    mock_delete_file.assert_called_once_with(mock_file.name)
+    self.assertEqual(False, mock_device.provision_state.som_provisioned)
+    self.assertNotEqual(ProvisionStatus.SOM_PROVISION_SUCCESS,
+                        mock_device.provision_status)
 
   # Test AtftManager.Provision
   def MockSetProvisionSuccess(self, target):
     target.provision_status = ProvisionStatus.PROVISION_SUCCESS
     target.provision_state = ProvisionState()
-    target.provision_state.provisioned = True
+    target.provision_state.product_provisioned = True
 
   def MockSetProvisionFail(self, target):
     target.provision_status = ProvisionStatus.PROVISION_FAILED
     target.provision_state = ProvisionState()
-    target.provision_state.provisioned = False
+    target.provision_state.product_provisioned = False
 
   def testProvision(self):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
     mock_atfa = MagicMock()
     mock_target = MagicMock()
-    atft_manager._atfa_dev_manager = MagicMock()
-    atft_manager.atfa_dev = mock_atfa
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa)
+    atft_manager._atfa_dev_manager.SetTime = MagicMock()
     atft_manager._GetAlgorithmList = MagicMock()
     atft_manager._GetAlgorithmList.return_value = [
         EncryptionAlgorithm.ALGORITHM_CURVE25519
@@ -1029,7 +1238,7 @@ class AtftManTest(unittest.TestCase):
     atft_manager.CheckProvisionStatus = MagicMock()
     atft_manager.CheckProvisionStatus.side_effect = self.MockSetProvisionSuccess
 
-    atft_manager.Provision(mock_target)
+    atft_manager.Provision(mock_target, False)
 
     # Make sure atfa.SetTime is called.
     atft_manager._atfa_dev_manager.SetTime.assert_called_once()
@@ -1057,8 +1266,7 @@ class AtftManTest(unittest.TestCase):
                                        self.mock_serial_mapper, self.configs)
     mock_atfa = MagicMock()
     mock_target = MagicMock()
-    atft_manager._atfa_dev_manager = MagicMock()
-    atft_manager.atfa_dev = mock_atfa
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa)
     atft_manager._GetAlgorithmList = MagicMock()
     atft_manager._GetAlgorithmList.return_value = [
         EncryptionAlgorithm.ALGORITHM_CURVE25519
@@ -1067,7 +1275,77 @@ class AtftManTest(unittest.TestCase):
     atft_manager.CheckProvisionStatus = MagicMock()
     atft_manager.CheckProvisionStatus.side_effect = self.MockSetProvisionFail
     with self.assertRaises(FastbootFailure):
-      atft_manager.Provision(mock_target)
+      atft_manager.Provision(mock_target, False)
+
+  def MockSetProvisionSomSuccess(self, target):
+    target.provision_status = ProvisionStatus.SOM_PROVISION_SUCCESS
+    target.provision_state = ProvisionState()
+    target.provision_state.som_provisioned = True
+
+  def MockSetProvisionSomFail(self, target):
+    target.provision_status = ProvisionStatus.SOM_PROVISION_FAILED
+    target.provision_state = ProvisionState()
+    target.provision_state.som_provisioned = False
+
+  def testProvisionSom(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa = MagicMock()
+    mock_target = MagicMock()
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa)
+    atft_manager._atfa_dev_manager.SetTime = MagicMock()
+    atft_manager._GetAlgorithmList = MagicMock()
+    atft_manager._GetAlgorithmList.return_value = [
+        EncryptionAlgorithm.ALGORITHM_CURVE25519
+    ]
+    atft_manager.TransferContent = MagicMock()
+    atft_manager.CheckProvisionStatus = MagicMock()
+    atft_manager.CheckProvisionStatus.side_effect = (
+        self.MockSetProvisionSomSuccess)
+
+    atft_manager.Provision(mock_target, True)
+
+    # Make sure atfa.SetTime is called.
+    atft_manager._atfa_dev_manager.SetTime.assert_called_once()
+    # Transfer content should be ATFA->target, target->ATFA, ATFA->target
+    transfer_content_calls = [
+        call(mock_atfa, mock_target),
+        call(mock_target, mock_atfa),
+        call(mock_atfa, mock_target)
+    ]
+    atft_manager.TransferContent.assert_has_calls(transfer_content_calls)
+    atfa_oem_calls = [
+        call('start-provisioning ' +
+             str(EncryptionAlgorithm.ALGORITHM_CURVE25519) + ' 4'),
+        call('finish-provisioning')
+    ]
+    target_oem_calls = [
+        call('at-get-ca-request'),
+        call('at-set-ca-response')
+    ]
+    mock_atfa.Oem.assert_has_calls(atfa_oem_calls)
+    mock_target.Oem.assert_has_calls(target_oem_calls)
+
+  def testProvisionSomFailed(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_atfa = MagicMock()
+    mock_target = MagicMock()
+    atft_manager._atfa_dev_manager.SetATFADevice(mock_atfa)
+    atft_manager._GetAlgorithmList = MagicMock()
+    atft_manager._GetAlgorithmList.return_value = [
+        EncryptionAlgorithm.ALGORITHM_CURVE25519
+    ]
+    atft_manager.TransferContent = MagicMock()
+    atft_manager.CheckProvisionStatus = MagicMock()
+    atft_manager.CheckProvisionStatus.side_effect = self.MockSetProvisionSomFail
+    with self.assertRaises(FastbootFailure):
+      atft_manager.Provision(mock_target, True)
+
+  def MockSetProvisionSomSuccess(self, target):
+    target.provision_status = ProvisionStatus.PROVISION_SUCCESS
+    target.provision_state = ProvisionState()
+    target.provision_state.som_provisioned = True
 
   # Test AtftManager.FuseVbootKey
   def MockSetFuseVbootSuccess(self, target):
@@ -1092,6 +1370,28 @@ class AtftManTest(unittest.TestCase):
     atft_manager.product_info = ProductInfo(
         self.TEST_ID, self.TEST_NAME, self.TEST_ATTRIBUTE_ARRAY,
         self.TEST_VBOOT_KEY_ARRAY)
+    mock_target = MagicMock()
+    atft_manager.CheckProvisionStatus = MagicMock()
+    atft_manager.CheckProvisionStatus.side_effect = self.MockSetFuseVbootSuccess
+
+    atft_manager.FuseVbootKey(mock_target)
+
+    mock_file.write.assert_called_once_with(self.TEST_VBOOT_KEY_ARRAY)
+    mock_target.Download.assert_called_once_with(self.TEST_FILE_NAME)
+    mock_remove.assert_called_once_with(self.TEST_FILE_NAME)
+    mock_target.Oem.assert_called_once_with('fuse at-bootloader-vboot-key')
+
+  @patch('os.remove')
+  @patch('tempfile.NamedTemporaryFile')
+  def testFuseVbootKeySom(self, mock_create_temp_file, mock_remove):
+    mock_file = MagicMock()
+    mock_create_temp_file.return_value = mock_file
+    mock_file.name = self.TEST_FILE_NAME
+
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    atft_manager.som_info = SomInfo(
+        self.TEST_ID, self.TEST_NAME, self.TEST_VBOOT_KEY_ARRAY)
     mock_target = MagicMock()
     atft_manager.CheckProvisionStatus = MagicMock()
     atft_manager.CheckProvisionStatus.side_effect = self.MockSetFuseVbootSuccess
@@ -1255,6 +1555,61 @@ class AtftManTest(unittest.TestCase):
       atft_manager.LockAvb(mock_target)
     self.assertEqual(
         ProvisionStatus.LOCKAVB_FAILED, mock_target.provision_status)
+
+  # Test AtftManager.LockAvb
+  def MockSetUnlockAvbSuccess(self, target):
+    target.provision_status = ProvisionStatus.UNLOCKAVB_SUCCESS
+    target.provision_state = ProvisionState()
+    target.provision_state.avb_locked = False
+
+  def MockSetUnlockAvbFail(self, target):
+    target.provision_status = ProvisionStatus.UNLOCKAVB_FAILED
+    target.provision_state = ProvisionState()
+    target.provision_state.avb_locked = True
+
+  def testUnlockAvb(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_target = MagicMock()
+    atft_manager.CheckProvisionStatus = MagicMock()
+    atft_manager.CheckProvisionStatus.side_effect = self.MockSetUnlockAvbSuccess
+    atft_manager.UnlockAvb(mock_target)
+    mock_target.Oem.assert_called_once_with('at-unlock-vboot')
+    self.assertEqual(
+        ProvisionStatus.UNLOCKAVB_SUCCESS, mock_target.provision_status)
+
+  def testUnlockAvbWithCredential(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_target = MagicMock()
+    atft_manager.CheckProvisionStatus = MagicMock()
+    atft_manager.CheckProvisionStatus.side_effect = self.MockSetUnlockAvbSuccess
+    atft_manager.UNLOCK_CREDENTIAL = 'test'
+    atft_manager.UnlockAvb(mock_target)
+    mock_target.Oem.assert_called_once_with('at-unlock-vboot test')
+    self.assertEqual(
+        ProvisionStatus.UNLOCKAVB_SUCCESS, mock_target.provision_status)
+
+  def testUnlockAvbFail(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_target = MagicMock()
+    atft_manager.CheckProvisionStatus = MagicMock()
+    atft_manager.CheckProvisionStatus.side_effect = self.MockSetUnlockAvbFail
+    with self.assertRaises(FastbootFailure):
+      atft_manager.UnlockAvb(mock_target)
+
+  def testUnlockAvbFastbootFailure(self):
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    mock_target = MagicMock()
+    atft_manager.CheckProvisionStatus = MagicMock()
+    atft_manager.CheckProvisionStatus.side_effect = self.MockSetUnlockAvbSuccess
+    mock_target.Oem.side_effect = FastbootFailure('')
+    with self.assertRaises(FastbootFailure):
+      atft_manager.UnlockAvb(mock_target)
+    self.assertEqual(
+        ProvisionStatus.UNLOCKAVB_FAILED, mock_target.provision_status)
 
   # Test AtftManager.Reboot
   class MockTimer(object):
@@ -1442,8 +1797,60 @@ class AtftManTest(unittest.TestCase):
     mock_success.assert_not_called()
     mock_fail.assert_not_called()
 
-  # Test AtftManager.ProcessProductAttributesFile
-  def testProcessProductAttributesFile(self):
+  @patch('threading.Timer')
+  def testRebootFailureAfterRebootMultipleDevice(self, mock_timer):
+    self.mock_timer_instance = None
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    timeout = 1
+    atft_manager.stable_serials = [self.TEST_SERIAL, self.TEST_SERIAL2]
+    mock_fastboot = MagicMock()
+    test_device_1 = atftman.DeviceInfo(
+        mock_fastboot, self.TEST_SERIAL, self.TEST_LOCATION)
+    test_device_2 = atftman.DeviceInfo(
+        mock_fastboot, self.TEST_SERIAL2, self.TEST_LOCATION)
+    atft_manager.target_devs = [test_device_1, test_device_2]
+    mock_success = MagicMock()
+    mock_fail = MagicMock()
+    atft_manager.CheckProvisionStatus = MagicMock()
+    # The check status failed after the reboot
+    atft_manager.CheckProvisionStatus.side_effect = FastbootFailure('')
+    mock_timer.side_effect = self.mock_create_timer
+
+    atft_manager.Reboot(test_device_1, timeout, mock_success, mock_fail)
+    atft_manager.Reboot(test_device_2, timeout, mock_success, mock_fail)
+
+    mock_fastboot.Reboot.assert_called()
+
+    # The timer should still be there.
+    self.assertNotEqual(None, self.mock_timer_instance)
+    # Put serial into stable serials.
+    atft_manager.stable_serials = [self.TEST_SERIAL, self.TEST_SERIAL2]
+    # mock refresh event.
+    with self.assertRaises(DeviceCreationException) as cm:
+      atft_manager._HandleRebootCallbacks()
+
+    self.assertEqual(len(cm.exception.devices), 2)
+    error_message = DeviceCreationException(str(FastbootFailure('')), []).msg
+    self.assertEqual(error_message + '\n' + error_message, cm.exception.msg)
+    self.assertEqual(
+        True,
+        atft_manager._reboot_callbacks[self.TEST_SERIAL].lock.acquire(False))
+    self.assertEqual(
+        True,
+        atft_manager._reboot_callbacks[self.TEST_SERIAL2].lock.acquire(False))
+    atft_manager._reboot_callbacks[self.TEST_SERIAL].Release()
+    atft_manager._reboot_callbacks[self.TEST_SERIAL2].Release()
+
+    # The timer should still be there.
+    self.assertNotEqual(None, self.mock_timer_instance)
+    # Success or fail should not be called.
+    # We would treat this as we have not seen the device.
+    mock_success.assert_not_called()
+    mock_fail.assert_not_called()
+
+  # Test AtftManager.ProcessAttributesFile
+  def testProcessAttributesFile(self):
     test_content = (
         '{'
         '  "productName": "%s",'
@@ -1455,7 +1862,7 @@ class AtftManTest(unittest.TestCase):
                 self.TEST_VBOOT_KEY_STRING)
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
-    atft_manager.ProcessProductAttributesFile(test_content)
+    atft_manager.ProcessAttributesFile(test_content)
     self.assertEqual(self.TEST_NAME, atft_manager.product_info.product_name)
     self.assertEqual(self.TEST_ID, atft_manager.product_info.product_id)
     self.assertEqual(self.TEST_ATTRIBUTE_ARRAY,
@@ -1463,7 +1870,24 @@ class AtftManTest(unittest.TestCase):
     self.assertEqual(self.TEST_VBOOT_KEY_ARRAY,
                      atft_manager.product_info.vboot_key)
 
-  def testProcessProductAttributesFileWrongJSON(self):
+  def testProcessAttributesFileSom(self):
+    test_content = (
+        '{'
+        '  "productName": "%s",'
+        '  "productConsoleId": "%s",'
+        '  "somId": "%s",'
+        '  "bootloaderPublicKey": "%s",'
+        '  "creationTime": ""'
+        '}') % (self.TEST_NAME, self.TEST_ID, self.TEST_ID,
+                self.TEST_VBOOT_KEY_STRING)
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    atft_manager.ProcessAttributesFile(test_content)
+    self.assertEqual(self.TEST_NAME, atft_manager.som_info.som_name)
+    self.assertEqual(self.TEST_ID, atft_manager.som_info.som_id)
+    self.assertEqual(self.TEST_VBOOT_KEY_ARRAY, atft_manager.som_info.vboot_key)
+
+  def testProcessAttributesFileWrongJSON(self):
     test_content = (
         '{'
         '  "productName": "%s",'
@@ -1476,9 +1900,35 @@ class AtftManTest(unittest.TestCase):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
     with self.assertRaises(ProductAttributesFileFormatError):
-      atft_manager.ProcessProductAttributesFile(test_content)
+      atft_manager.ProcessAttributesFile(test_content)
 
-  def testProcessProductAttributesFileMissingField(self):
+  def testProcessAttributesFileWrongJSONSomNoId(self):
+    test_content = (
+        '{'
+        '  "productName": "%s",'
+        '  "productConsoleId": "%s",'
+        '  "bootloaderPublicKey": "%s",'
+        '  "creationTime": ""'
+        '}') % (self.TEST_NAME, self.TEST_ID, self.TEST_VBOOT_KEY_STRING)
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    with self.assertRaises(ProductAttributesFileFormatError):
+      atft_manager.ProcessAttributesFile(test_content)
+
+  def testProcessAttributesFileWrongJSONSomNoVbootKey(self):
+    test_content = (
+        '{'
+        '  "productName": "%s",'
+        '  "productConsoleId": "%s",'
+        '  "somId": "%s",'
+        '  "creationTime": ""'
+        '}') % (self.TEST_NAME, self.TEST_ID, self.TEST_ID)
+    atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
+                                       self.mock_serial_mapper, self.configs)
+    with self.assertRaises(ProductAttributesFileFormatError):
+      atft_manager.ProcessAttributesFile(test_content)
+
+  def testProcessAttributesFileMissingField(self):
     test_content = (
         '{'
         '  "productConsoleId": "%s",'
@@ -1490,9 +1940,9 @@ class AtftManTest(unittest.TestCase):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
     with self.assertRaises(ProductAttributesFileFormatError):
-      atft_manager.ProcessProductAttributesFile(test_content)
+      atft_manager.ProcessAttributesFile(test_content)
 
-  def testProcessProductAttributesFileWrongLength(self):
+  def testProcessAttributesFileWrongLength(self):
     test_content = (
         '{'
         '  "productName": "%s",'
@@ -1506,9 +1956,9 @@ class AtftManTest(unittest.TestCase):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
     with self.assertRaises(ProductAttributesFileFormatError) as e:
-      atft_manager.ProcessProductAttributesFile(test_content)
+      atft_manager.ProcessAttributesFile(test_content)
 
-  def testProcessProductAttributesFileWrongBase64(self):
+  def testProcessAttributesFileWrongBase64(self):
     test_content = (
         '{'
         '  "productName": "%s",'
@@ -1521,7 +1971,7 @@ class AtftManTest(unittest.TestCase):
     atft_manager = atftman.AtftManager(self.FastbootDeviceTemplate,
                                        self.mock_serial_mapper, self.configs)
     with self.assertRaises(ProductAttributesFileFormatError):
-      atft_manager.ProcessProductAttributesFile(test_content)
+      atft_manager.ProcessAttributesFile(test_content)
 
   # Test _AddNewAtfa
   def testAddNewAtfa(self):
@@ -1536,7 +1986,8 @@ class AtftManTest(unittest.TestCase):
     mock_fastboot.assert_called_once_with(self.ATFA_TEST_SERIAL)
     mock_fastboot_controller.GetVar.assert_has_calls(
         [call('version'), call('os-version')])
-    self.assertEqual(self.ATFA_TEST_SERIAL, atft_manager.atfa_dev.serial_number)
+    self.assertEqual(
+        self.ATFA_TEST_SERIAL, atft_manager.GetATFADevice().serial_number)
 
   def testAddNewAtfaVersionNotCompatible(self):
     mock_fastboot = MagicMock()
@@ -1552,7 +2003,8 @@ class AtftManTest(unittest.TestCase):
     mock_fastboot.assert_called_once_with(self.ATFA_TEST_SERIAL)
     mock_fastboot_controller.GetVar.assert_has_calls(
         [call('version'), call('os-version')])
-    self.assertEqual(self.ATFA_TEST_SERIAL, atft_manager.atfa_dev.serial_number)
+    self.assertEqual(
+        self.ATFA_TEST_SERIAL, atft_manager.GetATFADevice().serial_number)
 
   def MockOsVersionException(self, name):
     if name == 'os-version':
@@ -1575,7 +2027,8 @@ class AtftManTest(unittest.TestCase):
         mock_fastboot, self.mock_serial_mapper, self.configs)
     with self.assertRaises(OsVersionNotAvailableException):
       atft_manager._AddNewAtfa(self.ATFA_TEST_SERIAL)
-    self.assertEqual(self.ATFA_TEST_SERIAL, atft_manager.atfa_dev.serial_number)
+    self.assertEqual(
+        self.ATFA_TEST_SERIAL, atft_manager.GetATFADevice().serial_number)
 
   # If the atfa device is not ready yet, the getvar('version') would throw
   # exception, we just ignore this device if it is not ready.
@@ -1587,7 +2040,8 @@ class AtftManTest(unittest.TestCase):
     atft_manager = atftman.AtftManager(
         mock_fastboot, self.mock_serial_mapper, self.configs)
     atft_manager._AddNewAtfa(self.ATFA_TEST_SERIAL)
-    self.assertEqual(None, atft_manager.atfa_dev)
+    self.assertEqual(
+        None, atft_manager.GetATFADevice())
 
 
 if __name__ == '__main__':

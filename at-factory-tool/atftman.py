@@ -24,6 +24,8 @@ from datetime import datetime
 import json
 import os
 import re
+import struct
+import sys
 import tempfile
 import threading
 import uuid
@@ -37,7 +39,39 @@ from fastboot_exceptions import OsVersionNotCompatibleException
 from fastboot_exceptions import ProductAttributesFileFormatError
 from fastboot_exceptions import ProductNotSpecifiedException
 
+
 BOOTLOADER_STRING = '(bootloader) '
+_ECDH_KEY_LEN = 33
+_VAR_LEN = 4
+_HEADER_LEN = 8
+_GCM_IV_LEN = 12
+_GCM_TAG_LEN = 16
+_HASH_LEN = 32
+_HKDF_HASH_LEN = 16
+_OPERATIONS = {'ISSUE': 2, 'ISSUE_ENC': 3, 'ISSUE_SOM': 4, 'ISSUE_ENC_SOM': 5}
+
+
+def _GetCurrentPath():
+  if getattr(sys, 'frozen', False):
+    # we are running in a bundle
+    path = sys._MEIPASS  # pylint: disable=protected-access
+  else:
+    # we are running in a normal Python environment
+    path = os.path.dirname(os.path.abspath(__file__))
+  return path
+
+
+def _GetVarLen(data, index):
+  """Reads the 4 byte little endian unsigned integer at data[index].
+
+  Args:
+    data: Start of bytearray
+    index: Offset that indicates where the integer begins
+
+  Returns:
+    Little endian unsigned integer at data[index]
+  """
+  return struct.unpack('<I', data[index:index + 4])[0]
 
 
 class EncryptionAlgorithm(object):
@@ -48,46 +82,58 @@ class EncryptionAlgorithm(object):
 
 class ProvisionStatus(object):
   """The provision status constant."""
-  _PROCESSING        = 0
-  _SUCCESS           = 1
-  _FAILED            = 2
+  _PROCESSING           = 0
+  _SUCCESS              = 1
+  _FAILED               = 2
 
-  IDLE              = 0
-  WAITING           = 1
-  FUSEVBOOT_ING     = (10 + _PROCESSING)
-  FUSEVBOOT_SUCCESS = (10 + _SUCCESS)
-  FUSEVBOOT_FAILED  = (10 + _FAILED)
-  REBOOT_ING        = (20 + _PROCESSING)
-  REBOOT_SUCCESS    = (20 + _SUCCESS)
-  REBOOT_FAILED     = (20 + _FAILED)
-  FUSEATTR_ING      = (30 + _PROCESSING)
-  FUSEATTR_SUCCESS  = (30 + _SUCCESS)
-  FUSEATTR_FAILED   = (30 + _FAILED)
-  LOCKAVB_ING       = (40 + _PROCESSING)
-  LOCKAVB_SUCCESS   = (40 + _SUCCESS)
-  LOCKAVB_FAILED    = (40 + _FAILED)
-  PROVISION_ING     = (50 + _PROCESSING)
-  PROVISION_SUCCESS = (50 + _SUCCESS)
-  PROVISION_FAILED  = (50 + _FAILED)
+  IDLE                  = 0
+  WAITING               = 1
+  FUSEVBOOT_ING         = (10 + _PROCESSING)
+  FUSEVBOOT_SUCCESS     = (10 + _SUCCESS)
+  FUSEVBOOT_FAILED      = (10 + _FAILED)
+  REBOOT_ING            = (20 + _PROCESSING)
+  REBOOT_SUCCESS        = (20 + _SUCCESS)
+  REBOOT_FAILED         = (20 + _FAILED)
+  FUSEATTR_ING          = (30 + _PROCESSING)
+  FUSEATTR_SUCCESS      = (30 + _SUCCESS)
+  FUSEATTR_FAILED       = (30 + _FAILED)
+  LOCKAVB_ING           = (40 + _PROCESSING)
+  LOCKAVB_SUCCESS       = (40 + _SUCCESS)
+  LOCKAVB_FAILED        = (40 + _FAILED)
+  PROVISION_ING         = (50 + _PROCESSING)
+  PROVISION_SUCCESS     = (50 + _SUCCESS)
+  PROVISION_FAILED      = (50 + _FAILED)
+  UNLOCKAVB_ING         = (60 + _PROCESSING)
+  UNLOCKAVB_SUCCESS     = (60 + _SUCCESS)
+  UNLOCKAVB_FAILED      = (60 + _FAILED)
+  SOM_PROVISION_ING     = (70 + _PROCESSING)
+  SOM_PROVISION_SUCCESS = (70 + _SUCCESS)
+  SOM_PROVISION_FAILED  = (70 + _FAILED)
 
   STRING_MAP = {
-    IDLE              : ['Idle', '初始'],
-    WAITING           : ['Waiting', '等待'],
-    FUSEVBOOT_ING     : ['Fusing VbootKey...', '烧录引导密钥中...'],
-    FUSEVBOOT_SUCCESS : ['Bootloader Locked', '已烧录引导密钥'],
-    FUSEVBOOT_FAILED  : ['Lock Vboot Failed', '烧录引导密钥失败'],
-    REBOOT_ING        : ['Rebooting...', '重启设备中...'],
-    REBOOT_SUCCESS    : ['Rebooted', '已重启设备'],
-    REBOOT_FAILED     : ['Reboot Failed', '重启设备失败'],
-    FUSEATTR_ING      : ['Fusing PermAttr', '烧录产品信息中...'],
-    FUSEATTR_SUCCESS  : ['PermAttr Fused', '已烧录产品信息'],
-    FUSEATTR_FAILED   : ['Fuse PermAttr Failed', '烧录产品信息失败'],
-    LOCKAVB_ING       : ['Locking AVB', '锁定AVB中...'],
-    LOCKAVB_SUCCESS   : ['AVB Locked', '已锁定AVB'],
-    LOCKAVB_FAILED    : ['Lock AVB Failed', '锁定AVB失败'],
-    PROVISION_ING     : ['Provisioning Key', '传输密钥中...'],
-    PROVISION_SUCCESS : ['Success', '成功!'],
-    PROVISION_FAILED  : ['Provision Failed', '传输密钥失败']
+    IDLE                  : ['Idle', '初始'],
+    WAITING               : ['Waiting', '等待'],
+    FUSEVBOOT_ING         : ['Fusing VbootKey...', '烧录引导密钥中...'],
+    FUSEVBOOT_SUCCESS     : ['Bootloader Locked', '已烧录引导密钥'],
+    FUSEVBOOT_FAILED      : ['Lock Vboot Failed', '烧录引导密钥失败'],
+    REBOOT_ING            : ['Rebooting...', '重启设备中...'],
+    REBOOT_SUCCESS        : ['Rebooted', '已重启设备'],
+    REBOOT_FAILED         : ['Reboot Failed', '重启设备失败'],
+    FUSEATTR_ING          : ['Fusing PermAttr', '烧录产品信息中...'],
+    FUSEATTR_SUCCESS      : ['PermAttr Fused', '已烧录产品信息'],
+    FUSEATTR_FAILED       : ['Fuse PermAttr Failed', '烧录产品信息失败'],
+    LOCKAVB_ING           : ['Locking AVB', '锁定AVB中...'],
+    LOCKAVB_SUCCESS       : ['AVB Locked', '已锁定AVB'],
+    LOCKAVB_FAILED        : ['Lock AVB Failed', '锁定AVB失败'],
+    PROVISION_ING         : ['Giving Key', '传输密钥中...'],
+    PROVISION_SUCCESS     : ['Success', '成功!'],
+    PROVISION_FAILED      : ['Provision Failed', '传输密钥失败'],
+    UNLOCKAVB_ING         : ['Unlocking AVB', '解锁AVB中...'],
+    UNLOCKAVB_SUCCESS     : ['AVB Unlocked', '已解锁AVB'],
+    UNLOCKAVB_FAILED      : ['Unlock AVB Failed', '解锁AVB失败'],
+    SOM_PROVISION_ING     : ['Giving SoMKey', '传输SoM密钥中...'],
+    SOM_PROVISION_SUCCESS : ['SoM Key Stored', 'SoM密钥已传输!'],
+    SOM_PROVISION_FAILED  : ['SoM Key Failed', '传输SoM密钥失败']
 
   }
 
@@ -109,11 +155,29 @@ class ProvisionStatus(object):
 
 
 class ProvisionState(object):
-  """The provision state of the target device."""
+  """The provision state of the target device.
+
+  Attributes:
+    bootloader_locked: Whether bootloader is locked.
+    avb_perm_attr_set: Whether permanent attribute is set.
+    avb_locked: Whether avb is locked.
+    provisioned: Whether the device has product key provisioned.
+  """
   bootloader_locked = False
   avb_perm_attr_set = False
   avb_locked = False
-  provisioned = False
+  product_provisioned = False
+  som_provisioned = False
+
+  def __eq__(self, other):
+    return (self.bootloader_locked == other.bootloader_locked and
+            self.avb_perm_attr_set == other.avb_perm_attr_set and
+            self.avb_locked == other.avb_locked and
+            self.product_provisioned == other.product_provisioned and
+            self.som_provisioned == other.som_provisioned)
+
+  def __ne__(self, other):
+    return not self.__eq__(other)
 
 
 class ProductInfo(object):
@@ -129,6 +193,20 @@ class ProductInfo(object):
     self.product_id = product_id
     self.product_name = product_name
     self.product_attributes = product_attributes
+    self.vboot_key = vboot_key
+
+
+class SomInfo(object):
+  """The information about a SoM.
+
+  Attributes:
+    som_id: The id for the som.
+    som_name: The name for the som.
+  """
+
+  def __init__(self, som_id, som_name, vboot_key):
+    self.som_id = som_id
+    self.som_name = som_name
     self.vboot_key = vboot_key
 
 
@@ -162,7 +240,7 @@ class DeviceInfo(object):
 
   def Copy(self):
     return DeviceInfo(None, self.serial_number, self.location,
-                      self.provision_status)
+                      self.provision_status, self.provision_state)
 
   def Reboot(self):
     return self._fastboot_device_controller.Reboot()
@@ -185,7 +263,8 @@ class DeviceInfo(object):
   def __eq__(self, other):
     return (self.serial_number == other.serial_number and
             self.location == other.location and
-            self.provision_status == other.provision_status)
+            self.provision_status == other.provision_status and
+            self.provision_state == other.provision_state)
 
   def __ne__(self, other):
     return not self.__eq__(other)
@@ -223,6 +302,10 @@ class RebootCallback(object):
     """The function to handle timeout callback.
 
     Call the timeout_callback that is registered.
+
+    Raises:
+      FastbootFailure: When fastboot command fails.
+      DeviceCreationException: When a device fails to be created.
     """
     if self.lock and self.lock.acquire(False):
       self.fail()
@@ -236,11 +319,29 @@ class RebootCallback(object):
     timer.cancel()
 
 
+class _AtapSessionParameters(object):
+  """Atap session parameters.
+
+  Modified from the same structure in provision-test.py.
+
+  Attributes:
+    private_key: The key exchange private key.
+    public_key: The key exchange public key.
+    device_pub_key: The public key sent from the device.
+    shared_key: The computed shared key.
+  """
+
+  def __init__(self):
+    self.private_key = bytes()
+    self.public_key = bytes()
+    self.device_pub_key = bytes()
+    self.shared_key = bytes()
+
+
 class AtftManager(object):
   """The manager to implement ATFA tasks.
 
   Attributes:
-    atfa_dev: A FastbootDevice object identifying the detected ATFA device.
     target_dev: A FastbootDevice object identifying the AT device
       to be provisioned.
   """
@@ -254,6 +355,7 @@ class AtftManager(object):
   JSON_PRODUCT_ATTRIBUTE = 'productPermanentAttribute'
   JSON_PRODUCT_ATTRIBUTE = 'productPermanentAttribute'
   JSON_VBOOT_KEY = 'bootloaderPublicKey'
+  JSON_SOM_ID = 'somId'
 
   def __init__(self, fastboot_device_controller, serial_mapper, configs):
     """Initialize attributes and store the supplied fastboot_device_controller.
@@ -268,6 +370,7 @@ class AtftManager(object):
     """
     # The timeout period for ATFA device reboot.
     self.ATFA_REBOOT_TIMEOUT = 30
+    self.UNLOCK_CREDENTIAL = None
     if configs:
       if 'ATFA_REBOOT_TIMEOUT' in configs:
         try:
@@ -281,18 +384,21 @@ class AtftManager(object):
         except ValueError:
           pass
 
+      if 'UNLOCK_CREDENTIAL' in configs:
+        self.UNLOCK_CREDENTIAL = configs['UNLOCK_CREDENTIAL']
+
     # The serial numbers for the devices that are at least seen twice.
     self.stable_serials = []
     # The serail numbers for the devices that are only seen once.
     self.pending_serials = []
-    # The atfa device DeviceInfo object.
-    self.atfa_dev = None
     # The list of target devices DeviceInfo objects.
     self.target_devs = []
     # The product information for the selected product.
     self.product_info = None
+    # The som information for the selected som.
+    self.som_info = None
      # The atfa device manager.
-    self._atfa_dev_manager = AtfaDeviceManager(self)
+    self._atfa_dev_manager = AtfaDeviceManager(None)
     # The fastboot controller.
     self._fastboot_device_controller = fastboot_device_controller
     # The map mapping serial number to USB location.
@@ -301,13 +407,20 @@ class AtftManager(object):
     # objects.
     self._reboot_callbacks = {}
 
-  def GetCachedATFAKeysLeft(self):
-    if not self.atfa_dev:
-      return None
-    return self.atfa_dev.keys_left
+  def GetATFADevice(self):
+    return self._atfa_dev_manager.GetATFADevice()
 
-  def UpdateATFAKeysLeft(self):
-    return self._atfa_dev_manager.UpdateKeysLeft()
+  def GetCachedATFAKeysLeft(self):
+    return self._atfa_dev_manager.GetCachedKeysLeft()
+
+  def UpdateATFAKeysLeft(self, is_som_key):
+    if not is_som_key and self.product_info:
+      product_som_id = self.product_info.product_id
+    elif is_som_key and self.som_info:
+      product_som_id = self.som_info.som_id
+    else:
+      raise ProductNotSpecifiedException()
+    return self._atfa_dev_manager.UpdateKeysLeft(is_som_key, product_som_id)
 
   def RebootATFA(self):
     return self._atfa_dev_manager.Reboot()
@@ -321,8 +434,14 @@ class AtftManager(object):
   def UpdateATFA(self):
     return self._atfa_dev_manager.Update()
 
-  def PurgeATFAKey(self):
-    return self._atfa_dev_manager.PurgeKey()
+  def PurgeATFAKey(self, is_som_key):
+    if not is_som_key and self.product_info:
+      product_som_id = self.product_info.product_id
+    elif is_som_key and self.som_info:
+      product_som_id = self.som_info.som_id
+    else:
+      raise ProductNotSpecifiedException()
+    return self._atfa_dev_manager.PurgeKey(is_som_key, product_som_id)
 
   def PrepareFile(self, file_type):
     return self._atfa_dev_manager.PrepareFile(file_type)
@@ -335,6 +454,12 @@ class AtftManager(object):
 
     Get the serial number of the ATFA device and the target device. If the
     device does not exist, the returned serial number would be None.
+
+    Raises:
+      FastbootFailure: When fastboot command fails.
+      DeviceCreationException: When a device fails to be created.
+      OsVersionNotAvailableException: When we cannot get the atfa version.
+      OsVersionNotCompatibleException: When the atfa version is not compatible.
 
     Args:
       sort_by: The field to sort by.
@@ -350,6 +475,11 @@ class AtftManager(object):
 
     Args:
       device_serials: The device serial numbers.
+
+    Raises:
+      FastbootFailure: When fastboot command fails.
+      OsVersionNotAvailableException: When we cannot get the atfa version.
+      OsVersionNotCompatibleException: When the atfa version is not compatible.
     """
     self._UpdateSerials(device_serials)
     self._HandleSerials()
@@ -405,6 +535,11 @@ class AtftManager(object):
     """Create new devices and remove old devices.
 
     Add device location information and target device provision status.
+
+    Raises:
+      FastbootFailure: When fastboot command fails.
+      OsVersionNotAvailableException: When we cannot get the atfa version.
+      OsVersionNotCompatibleException: When the atfa version is not compatible.
     """
     device_serials = self.stable_serials
     new_targets = []
@@ -418,10 +553,12 @@ class AtftManager(object):
       else:
         new_targets.append(serial)
 
+    current_atfa = self._atfa_dev_manager.GetATFADevice()
+
     if atfa_serial is None:
       # No ATFA device found.
-      self.atfa_dev = None
-    elif self.atfa_dev is None or self.atfa_dev.serial_number != atfa_serial:
+      self._atfa_dev_manager.SetATFADevice(None)
+    elif current_atfa is None or current_atfa.serial_number != atfa_serial:
       self._AddNewAtfa(atfa_serial)
 
     # Remove those devices that are not in new targets and not rebooting.
@@ -460,7 +597,7 @@ class AtftManager(object):
       return new_target_dev
     except FastbootFailure as e:
       self.stable_serials.remove(serial)
-      raise DeviceCreationException(e.msg, new_target_dev)
+      raise DeviceCreationException(e.msg, [new_target_dev])
 
   def _AddNewAtfa(self, atfa_serial):
     """Create a new ATFA device object.
@@ -486,7 +623,7 @@ class AtftManager(object):
       atfa_dev.GetVar('version')
     except FastbootFailure:
       return
-    self.atfa_dev = atfa_dev
+    self._atfa_dev_manager.SetATFADevice(atfa_dev)
     if self.COMPATIBLE_ATFA_VERSION:
       try:
         atfa_version = int(atfa_dev.GetVar('os-version'))
@@ -497,17 +634,44 @@ class AtftManager(object):
         raise OsVersionNotAvailableException(atfa_dev)
 
   def _HandleRebootCallbacks(self):
-    """Handle the callback functions after the reboot."""
+    """Handle the callback functions after the reboot.
+
+    Raises:
+      FastbootFailure: When fastboot command fails.
+      DeviceCreationException: When a device fails to be created.
+    """
     success_serials = []
     for serial in self._reboot_callbacks:
       if serial in self.stable_serials:
         callback_lock = self._reboot_callbacks[serial].lock
         # Make sure the timeout callback would not be called at the same time.
-        if callback_lock and callback_lock.acquire(False):
+        if callback_lock:
           success_serials.append(serial)
 
+    fastboot_failure = None
+    device_creation_exception = None
+
     for serial in success_serials:
-      self._reboot_callbacks[serial].success()
+      if self._reboot_callbacks[serial].lock.acquire(False):
+        try:
+          self._reboot_callbacks[serial].success()
+        except FastbootFailure as e:
+          if not fastboot_failure:
+            fastboot_failure = e
+          else:
+            fastboot_failure.msg += '\n' + e.msg
+        except DeviceCreationException as e:
+          if not device_creation_exception:
+            device_creation_exception = e
+          else:
+            device_creation_exception.msg += '\n' + e.msg
+            device_creation_exception.devices.append(e.devices[0])
+
+    if fastboot_failure:
+      raise fastboot_failure
+
+    if device_creation_exception:
+      raise device_creation_exception
 
   def _ParseStateString(self, state_string):
     """Parse the string returned by 'at-vboot-state' to a key-value map.
@@ -535,21 +699,30 @@ class AtftManager(object):
     Raises:
       FastbootFailure: When fastboot command fails.
     """
-    at_attest_uuid = target_dev.GetVar('at-attest-uuid')
-    state_string = target_dev.GetVar('at-vboot-state')
+    new_provision_status = ProvisionStatus.IDLE
+    new_provision_state = ProvisionState()
 
-    target_dev.provision_status = ProvisionStatus.IDLE
-    target_dev.provision_state = ProvisionState()
+    try:
+      state_string = target_dev.GetVar('at-vboot-state')
+    except FastbootFailure as e:
+      target_dev.provision_status = new_provision_status
+      target_dev.provision_state = new_provision_state
+      raise e
 
     status_set = False
 
-    # TODO(shanyu): We only need empty string here
-    # NOT_PROVISIONED is for test purpose.
-    if at_attest_uuid and at_attest_uuid != 'NOT_PROVISIONED':
-      target_dev.at_attest_uuid = at_attest_uuid
-      target_dev.provision_status = ProvisionStatus.PROVISION_SUCCESS
-      status_set = True
-      target_dev.provision_state.provisioned = True
+    try:
+      at_attest_uuid = target_dev.GetVar('at-attest-uuid')
+      # TODO(shanyu): We only need empty string here
+      # NOT_PROVISIONED is for test purpose.
+      if at_attest_uuid and at_attest_uuid != 'NOT_PROVISIONED':
+        target_dev.at_attest_uuid = at_attest_uuid
+        new_provision_status = ProvisionStatus.PROVISION_SUCCESS
+        status_set = True
+        new_provision_state.product_provisioned = True
+    except FastbootFailure:
+      # Some board might gives error if at-attest-uuid is not set.
+      pass
 
     # state_string should be in format:
     # (bootloader) bootloader-locked: 1
@@ -563,22 +736,92 @@ class AtftManager(object):
     state_map = self._ParseStateString(state_string)
     if state_map.get('avb-locked') and state_map['avb-locked'] == '1':
       if not status_set:
-        target_dev.provision_status = ProvisionStatus.LOCKAVB_SUCCESS
+        new_provision_status = ProvisionStatus.LOCKAVB_SUCCESS
         status_set = True
-      target_dev.provision_state.avb_locked = True
+      new_provision_state.avb_locked = True
+
+    contain_som_key = self.CheckSomKeyStatus(target_dev)
+
+    if contain_som_key:
+      new_provision_state.som_provisioned = True
+      if not status_set:
+        new_provision_status = ProvisionStatus.SOM_PROVISION_SUCCESS
+        status_set = True
 
     if (state_map.get('avb-perm-attr-set') and
         state_map['avb-perm-attr-set'] == '1'):
       if not status_set:
-        target_dev.provision_status = ProvisionStatus.FUSEATTR_SUCCESS
+        new_provision_status = ProvisionStatus.FUSEATTR_SUCCESS
         status_set = True
-      target_dev.provision_state.avb_perm_attr_set = True
+      new_provision_state.avb_perm_attr_set = True
 
     if (state_map.get('bootloader-locked') and
         state_map['bootloader-locked'] == '1'):
       if not status_set:
-        target_dev.provision_status = ProvisionStatus.FUSEVBOOT_SUCCESS
-      target_dev.provision_state.bootloader_locked = True
+        new_provision_status = ProvisionStatus.FUSEVBOOT_SUCCESS
+      new_provision_state.bootloader_locked = True
+
+    target_dev.provision_status = new_provision_status
+    target_dev.provision_state = new_provision_state
+
+  def CheckSomKeyStatus(self, target_dev):
+    """Checks whether the target device has som key.
+
+    Args:
+      target_dev: The target device (DeviceInfo).
+    Return:
+      Whether contains som key.
+    """
+
+    tmp_file = tempfile.NamedTemporaryFile(delete=False)
+    tmp_file.close()
+    ca_request_file = tmp_file.name
+    try:
+      algorithm_list = self._GetAlgorithmList(target_dev)
+      algorithm = self._ChooseAlgorithm(algorithm_list)
+      if algorithm == EncryptionAlgorithm.ALGORITHM_CURVE25519:
+        op_start_file = os.path.join(
+            _GetCurrentPath(), 'operation_start_x25519.bin')
+      else:
+        op_start_file = os.path.join(
+            _GetCurrentPath(), 'operation_start_p256.bin')
+      target_dev.Download(op_start_file)
+      target_dev.Oem('at-get-ca-request')
+      target_dev.Upload(ca_request_file)
+    except (FastbootFailure, NoAlgorithmAvailableException):
+      # If some command fail while trying to check som key status, we assume
+      # som key is not there
+      os.unlink(ca_request_file)
+      return False
+
+    try:
+      file_size = os.path.getsize(ca_request_file)
+    except os.error:
+      os.unlink(ca_request_file)
+      return False
+    os.unlink(ca_request_file)
+    # cleartext header                            8
+    # cleartext device ephemeral public key       33
+    # cleartext GCM IV                            12
+    # cleartext inner ca request length           4
+    # encrypted header                            8
+    # encrypted SOM key certificate chain         variable
+    # encrypted SOM key authentication signature  variable
+    # encrypted product ID SHA256 hash            32
+    # encrypted RSA public key                    variable
+    # encrypted ECDSA public key                  variable
+    # encrypted edDSA public key                  variable
+    # cleartext GCM tag                           16
+    min_message_length = (
+        _HEADER_LEN + _ECDH_KEY_LEN + _GCM_IV_LEN + _VAR_LEN + _HEADER_LEN +
+        _VAR_LEN + _VAR_LEN + _HASH_LEN + _VAR_LEN + _VAR_LEN +
+        _VAR_LEN + _GCM_TAG_LEN)
+    # TODO: We only check response size here. Need to add more robust check.
+    # If size is larger than minimum size, something is in the key cert field.
+    if file_size > min_message_length:
+      return True
+    else:
+      return False
 
   def TransferContent(self, src, dst):
     """Transfer content from a device to another device.
@@ -622,7 +865,7 @@ class AtftManager(object):
 
     return None
 
-  def Provision(self, target):
+  def Provision(self, target, is_som_key):
     """Provision the key to the target device.
 
     1. Get supported encryption algorithm
@@ -636,20 +879,28 @@ class AtftManager(object):
 
     Args:
       target: The target device to be provisioned to.
+      is_som_key: Whether provision som key (or product key).
     Raises:
       DeviceNotFoundException: When a device is not available.
       FastbootFailure: When fastboot command fails.
     """
     try:
-      target.provision_status = ProvisionStatus.PROVISION_ING
-      atfa = self.atfa_dev
+      if not is_som_key:
+        target.provision_status = ProvisionStatus.PROVISION_ING
+      else:
+        target.ProvisionStatus = ProvisionStatus.SOM_PROVISION_ING
+      atfa = self._atfa_dev_manager.GetATFADevice()
       AtftManager.CheckDevice(atfa)
       # Set the ATFA's time first.
       self._atfa_dev_manager.SetTime()
       algorithm_list = self._GetAlgorithmList(target)
       algorithm = self._ChooseAlgorithm(algorithm_list)
       # First half of the DH key exchange
-      atfa.Oem('start-provisioning ' + str(algorithm))
+      if not is_som_key:
+        atfa.Oem('start-provisioning ' + str(algorithm))
+      else:
+        atfa.Oem('start-provisioning ' + str(algorithm) +
+                 ' ' + str(_OPERATIONS['ISSUE_SOM']))
       self.TransferContent(atfa, target)
       # Second half of the DH key exchange
       target.Oem('at-get-ca-request')
@@ -662,10 +913,15 @@ class AtftManager(object):
 
       # After a success provision, the status should be updated.
       self.CheckProvisionStatus(target)
-      if not target.provision_state.provisioned:
+      if not is_som_key and not target.provision_state.product_provisioned:
+        raise FastbootFailure('Status not updated.')
+      if is_som_key and not target.provision_state.som_provisioned:
         raise FastbootFailure('Status not updated.')
     except (FastbootFailure, DeviceNotFoundException) as e:
-      target.provision_status = ProvisionStatus.PROVISION_FAILED
+      if not is_som_key:
+        target.provision_status = ProvisionStatus.PROVISION_FAILED
+      else:
+        target.provision_status = ProvisionStatus.SOM_PROVISION_FAILED
       raise e
 
   def FuseVbootKey(self, target):
@@ -677,7 +933,11 @@ class AtftManager(object):
       FastbootFailure: When fastboot command fails.
       ProductNotSpecified Exception: When product is not specified.
     """
-    if not self.product_info:
+    if self.product_info:
+      vboot_key = self.product_info.vboot_key
+    elif self.som_info:
+      vboot_key = self.som_info.vboot_key
+    else:
       target.provision_status = ProvisionStatus.FUSEVBOOT_FAILED
       raise ProductNotSpecifiedException
 
@@ -685,7 +945,7 @@ class AtftManager(object):
     target.provision_status = ProvisionStatus.FUSEVBOOT_ING
     try:
       temp_file = tempfile.NamedTemporaryFile(delete=False)
-      temp_file.write(self.product_info.vboot_key)
+      temp_file.write(vboot_key)
       temp_file.close()
       temp_file_name = temp_file.name
       target.Download(temp_file_name)
@@ -745,6 +1005,27 @@ class AtftManager(object):
       target.provision_status = ProvisionStatus.LOCKAVB_FAILED
       raise e
 
+  def UnlockAvb(self, target):
+    """Unlock the android verified boot for the target.
+
+    Args:
+      target: The target device.
+    Raises:
+      FastbootFailure: When fastboot command fails.
+    """
+    try:
+      target.provision_status = ProvisionStatus.UNLOCKAVB_ING
+      unlock_command = 'at-unlock-vboot'
+      if self.UNLOCK_CREDENTIAL:
+        unlock_command += ' ' + self.UNLOCK_CREDENTIAL
+      target.Oem(unlock_command)
+      self.CheckProvisionStatus(target)
+      if target.provision_state.avb_locked:
+        raise FastbootFailure('Status not updated')
+    except FastbootFailure as e:
+      target.provision_status = ProvisionStatus.UNLOCKAVB_FAILED
+      raise e
+
   def Reboot(self, target, timeout, success_callback, timeout_callback):
     """Reboot the target device.
 
@@ -801,6 +1082,7 @@ class AtftManager(object):
       An extended callback function.
     Raises:
       FastbootFailure: When fastboot command fails.
+      DeviceCreationException: When a device fails to be created.
     """
     def RebootCallbackFunc(callback=callback, serial=serial, success=success):
       try:
@@ -854,6 +1136,8 @@ class AtftManager(object):
       Options are ALGORITHM_P256 or ALGORITHM_CURVE25519
     """
     at_attest_dh = target.GetVar('at-attest-dh')
+    if not at_attest_dh:
+      return []
     algorithm_strings = at_attest_dh.split(',')
     algorithm_list = []
     for algorithm_string in algorithm_strings:
@@ -882,16 +1166,25 @@ class AtftManager(object):
 
     raise NoAlgorithmAvailableException()
 
-  def ProcessProductAttributesFile(self, content):
-    """Process the product attributes file.
+  def ProcessAttributesFile(self, content):
+    """Process the product/som attributes file.
 
-    The file should follow the following JSON format:
+    The product file should follow the following JSON format:
       {
         "productName": "",
         "productDescription": "",
         "productConsoleId": "",
         "productPermanentAttribute": "",
         "bootloaderPublicKey": "",
+        "creationTime": ""
+      }
+
+    The som file should follow the following JSON format:
+      {
+        "productName": "",
+        "productDescription": "",
+        "productConsoleId": "",
+        "somId": "",
         "creationTime": ""
       }
 
@@ -908,28 +1201,43 @@ class AtftManager(object):
     product_name = file_object.get(self.JSON_PRODUCT_NAME)
     attribute_string = file_object.get(self.JSON_PRODUCT_ATTRIBUTE)
     vboot_key_string = file_object.get(self.JSON_VBOOT_KEY)
-    if not product_name or not attribute_string or not vboot_key_string:
+    som_id_string = file_object.get(self.JSON_SOM_ID)
+    if (not product_name or
+        (not attribute_string and not som_id_string) or not vboot_key_string):
       raise ProductAttributesFileFormatError(
           'Essential field missing!')
     try:
-      attribute = base64.standard_b64decode(attribute_string)
-      attribute_array = bytearray(attribute)
-      if self.EXPECTED_ATTRIBUTE_LENGTH != len(attribute_array):
-        raise ProductAttributesFileFormatError(
-            'Incorrect permanent product attributes length')
-
-      # We only need the last 16 byte for product ID
-      # We store the hex representation of the product ID
-      product_id = self._ByteToHex(attribute_array[-16:])
-
       vboot_key_array = bytearray(base64.standard_b64decode(vboot_key_string))
-
     except TypeError:
-      raise ProductAttributesFileFormatError(
-          'Incorrect Base64 encoding for permanent product attributes')
+        raise ProductAttributesFileFormatError(
+            'Incorrect Base64 encoding for verified boot key')
 
-    self.product_info = ProductInfo(product_id, product_name, attribute_array,
-                                    vboot_key_array)
+    # Clear previous information.
+    self.product_info = None
+    self.som_info = None
+    if attribute_string:
+      # This is a product attribute file.
+      try:
+        attribute = base64.standard_b64decode(attribute_string)
+        attribute_array = bytearray(attribute)
+        if self.EXPECTED_ATTRIBUTE_LENGTH != len(attribute_array):
+          raise ProductAttributesFileFormatError(
+              'Incorrect permanent product attributes length')
+
+        # We only need the last 16 byte for product ID
+        # We store the hex representation of the product ID
+        product_id = self._ByteToHex(attribute_array[-16:])
+
+      except TypeError:
+        raise ProductAttributesFileFormatError(
+            'Incorrect Base64 encoding for permanent product attributes')
+
+      self.product_info = ProductInfo(product_id, product_name, attribute_array,
+                                      vboot_key_array)
+    else:
+      # This is a som attribute file
+      self.som_info = SomInfo(som_id_string, product_name, vboot_key_array)
+
 
   def _ByteToHex(self, byte_array):
     """Transform a byte array into a hex string."""
@@ -949,16 +1257,31 @@ class AtftManager(object):
 
 
 class AtfaDeviceManager(object):
-  """The class to manager ATFA device related operations."""
+  """The class to manager ATFA device related operations.
 
-  def __init__(self, atft_manager):
+  Attributes:
+    atfa_dev: A FastbootDevice object identifying the detected ATFA device.
+  """
+
+  def __init__(self, atfa_dev):
     """Initiate the atfa device manager using the at-factory-tool manager.
 
     Args:
       atft_manager: The at-factory-tool manager that
         includes this atfa device manager.
     """
-    self.atft_manager = atft_manager
+    self.atfa_dev = atfa_dev
+
+  def GetATFADevice(self):
+    return self.atfa_dev
+
+  def SetATFADevice(self, atfa_dev):
+    self.atfa_dev = atfa_dev
+
+  def GetCachedKeysLeft(self):
+    if not self.atfa_dev:
+      return None
+    return self.atfa_dev.keys_left
 
   def GetSerial(self):
     """Issue fastboot command to get serial number for the ATFA device.
@@ -967,8 +1290,8 @@ class AtfaDeviceManager(object):
       DeviceNotFoundException: When the device is not found.
       FastbootFailure: When fastboot command fails.
     """
-    AtftManager.CheckDevice(self.atft_manager.atfa_dev)
-    return self.atft_manager.atfa_dev.GetVar('serial')
+    AtftManager.CheckDevice(self.atfa_dev)
+    return self.atfa_dev.GetVar('serial')
 
   def ProcessKey(self):
     """Ask the ATFA device to process the stored key bundle.
@@ -980,7 +1303,7 @@ class AtfaDeviceManager(object):
     # Need to set time first so that certificates would validate.
     # Set time would check atfa_dev device.
     self.SetTime()
-    self.atft_manager.atfa_dev.Oem('keybundle')
+    self.atfa_dev.Oem('keybundle')
 
   def Update(self):
     """Update the ATFA device.
@@ -991,7 +1314,7 @@ class AtfaDeviceManager(object):
     """
     # Set time would check atfa_dev device.
     self.SetTime()
-    self.atft_manager.atfa_dev.Oem('update')
+    self.atfa_dev.Oem('update')
 
   def Reboot(self):
     """Reboot the ATFA device.
@@ -1000,8 +1323,8 @@ class AtfaDeviceManager(object):
       DeviceNotFoundException: When the device is not found.
       FastbootFailure: When fastboot command fails.
     """
-    AtftManager.CheckDevice(self.atft_manager.atfa_dev)
-    self.atft_manager.atfa_dev.Oem('reboot')
+    AtftManager.CheckDevice(self.atfa_dev)
+    self.atfa_dev.Oem('reboot')
 
   def Shutdown(self):
     """Shutdown the ATFA device.
@@ -1010,33 +1333,36 @@ class AtfaDeviceManager(object):
       DeviceNotFoundException: When the device is not found.
       FastbootFailure: When fastboot command fails.
     """
-    AtftManager.CheckDevice(self.atft_manager.atfa_dev)
-    self.atft_manager.atfa_dev.Oem('shutdown')
+    AtftManager.CheckDevice(self.atfa_dev)
+    self.atfa_dev.Oem('shutdown')
 
-  def UpdateKeysLeft(self):
+  def UpdateKeysLeft(self, is_som_key, product_som_id):
     """Update the number of available AT keys for the current product.
 
     Need to use GetCachedATFAKeysLeft() function to get the number of keys left.
     If some error happens, keys_left would be set to -1 to prevent checking
     again.
 
+    Args:
+      is_som_key: Whether checking number of som keys (or product keys).
+      product_som_id: The product id/som id.
     Raises:
       FastbootFailure: When fastboot command fails.
-      ProductNotSpecifiedException: When product is not specified.
     """
-    if not self.atft_manager.product_info:
-      raise ProductNotSpecifiedException()
+    if not is_som_key:
+      command = 'num-keys '
+    else:
+      command = 'num-som-keys '
 
-    AtftManager.CheckDevice(self.atft_manager.atfa_dev)
+    AtftManager.CheckDevice(self.atfa_dev)
     try:
-      out = self.atft_manager.atfa_dev.Oem(
-          'num-keys ' + self.atft_manager.product_info.product_id, True)
+      out = self.atfa_dev.Oem(command + product_som_id, True)
       # Note: use splitlines instead of split('\n') to prevent '\r\n' problem on
       # windows.
       for line in out.splitlines():
         if line.startswith('(bootloader) '):
           try:
-            self.atft_manager.atfa_dev.keys_left = int(
+            self.atfa_dev.keys_left = int(
                 line.replace('(bootloader) ', ''))
             return
           except ValueError:
@@ -1045,28 +1371,32 @@ class AtfaDeviceManager(object):
 
       raise FastbootFailure('ATFA device response has invalid format')
     except FastbootFailure as e:
-      if 'No matching available products' in e.msg:
+      if ('No matching available products' in e.msg or
+          'No matching available SoMs' in e.msg):
         # If there's no matching product key, we set keys left to 0.
-        self.atft_manager.atfa_dev.keys_left = 0
+        self.atfa_dev.keys_left = 0
         return
       else:
         # -1 means some error happens.
-        self.atft_manager.atfa_dev.keys_left = -1
+        self.atfa_dev.keys_left = -1
         raise e
 
-  def PurgeKey(self):
+  def PurgeKey(self, is_som_key, product_som_id):
     """Purge the key for the product
 
+    Args:
+      is_som_key: Whether to purge som key (or product key).
+      product_som_id: The product id/som id.
     Raises:
       DeviceNotFoundException: When the device is not found.
       FastbootFailure: When fastboot command fails.
-      ProductNotSpecifiedException: When product is not specified.
     """
-    if not self.atft_manager.product_info:
-      raise ProductNotSpecifiedException()
-    AtftManager.CheckDevice(self.atft_manager.atfa_dev)
-    self.atft_manager.atfa_dev.Oem(
-        'purge ' + self.atft_manager.product_info.product_id)
+    if not is_som_key:
+      command = 'purge '
+    else:
+      command = 'purge-som '
+    AtftManager.CheckDevice(self.atfa_dev)
+    self.atfa_dev.Oem(command + product_som_id)
 
   def SetTime(self):
     """Inject the host time into the ATFA device.
@@ -1075,9 +1405,9 @@ class AtfaDeviceManager(object):
       DeviceNotFoundException: When the device is not found.
       FastbootFailure: When fastboot command fails.
     """
-    AtftManager.CheckDevice(self.atft_manager.atfa_dev)
+    AtftManager.CheckDevice(self.atfa_dev)
     time = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
-    self.atft_manager.atfa_dev.Oem('set-date ' + time)
+    self.atfa_dev.Oem('set-date ' + time)
 
   def PrepareFile(self, file_type):
     """Prepare a file for download.
@@ -1088,5 +1418,5 @@ class AtfaDeviceManager(object):
       DeviceNotFoundException: When the device is not found.
       FastbootFailure: When fastboot command fails.
     """
-    AtftManager.CheckDevice(self.atft_manager.atfa_dev)
-    self.atft_manager.atfa_dev.Oem(file_type)
+    AtftManager.CheckDevice(self.atfa_dev)
+    self.atfa_dev.Oem(file_type)
