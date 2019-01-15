@@ -25,6 +25,7 @@ import datetime
 import json
 import math
 import os
+import sets
 import sys
 import threading
 import time
@@ -58,6 +59,9 @@ elif sys.platform.startswith('win'):
   from serialmapperwin import SerialMapper
 
 
+# The current software version.
+VERSION = 3.0
+
 # colors
 COLOR_WHITE = wx.Colour(255, 255, 255)
 COLOR_RED = wx.Colour(192, 40, 40)
@@ -79,6 +83,8 @@ MAX_AUDIT_FILE_NUMBER = 1
 
 LANGUAGE_OPTIONS = ['English', '简体中文']
 LANGUAGE_CONFIGS = ['eng', 'cn']
+
+KEYBUNDLE_PROCESSED_MESSAGE = 'Keybundle was previously processed'
 
 
 class AtftException(Exception):
@@ -142,6 +148,7 @@ class AtftString(object):
     self.MENU_CLEAR_COMMAND = ['Clear Command Output', '清空控制台'][index]
     self.MENU_SHOW_STATUS_BAR = ['Show Statusbar', '显示状态栏'][index]
     self.MENU_CHOOSE_PRODUCT = ['Choose Product', '选择产品'][index]
+    self.MENU_SKIP_PRODUCT = ['Skip', '跳过'][index]
     self.MENU_APP_SETTINGS = ['App Settings', '程序设置'][index]
     self.MENU_QUIT = ['quit', '退出'][index]
 
@@ -175,14 +182,19 @@ class AtftString(object):
     self.TITLE_TARGET_DEV = ['Target Devices', '目标设备'][index]
     self.TITLE_COMMAND_OUTPUT = ['Command Output', '控制台输出'][index]
     self.TITLE_MAP_USB = [
-        'Insert one ATFA device into the USB port you want to map, then select '
-        'one of the six corresponding\nUI slots. This UI slot would be '
-        'mapped to the USB port with the ATFA plugged in.',
-        '将一个ATFA设备插入到你想关联的USB接口，然后选择界面上六个目标设备位置中的一个。\n'
-        '这个目标设备位置将被关联到你插入ATFA设备的USB接口'][index]
+        'Auto map: Click \'Remap\' button, the UI slots would be randomly '
+        'mapped to one of the connected Android Things device. \n'
+        'Manual map: Insert one Android Things device into the USB port you '
+        'want to map, \nthen select one of the six corresponding UI slots and '
+        'click \'Map\' button.',
+        '自动关联：点击\'自动关联\', 界面上的目标设备将会分配给任意已经连接的Android '
+        'Things设备。\n手动关联：将一个Android Things设备插入到你想关联的USB接口，'
+        '然后选择界面上六个目标设备位置中的一个并点击\'关联\'。'][index]
     self.TITLE_FIRST_WARNING = ['1st\twarning: ', '警告一：'][index]
     self.TITLE_SECOND_WARNING = ['2nd\twarning: ', '警告二：'][index]
     self.TITLE_SELECT_LANGUAGE = ['Select a language', '选择一种语言'][index]
+    self.TITLE_MULTIPLE_DEVICE_DETECTED = [
+        'Multiple Device Detected', '检测到多个目标设备'][index]
     # Field names
     self.FIELD_SERIAL_NUMBER = ['SN', '序列号'][index]
     self.SERIAL_NOT_MAPPED = ['Not Mapped', '未分配'][index]
@@ -216,10 +228,13 @@ class AtftString(object):
     self.BUTTON_MAP_USB_LOCATION = ['Map USB Locations', '关联USB位置'][index]
     self.BUTTON_LANGUAGE_PREFERENCE = ['Language Preference', '语言偏好'][index]
     self.BUTTON_SET_PASSWORD = ['Set Password', '设置密码'][index]
+    self.BUTTON_UNMAP = ['Unmap', '取消关联'][index]
     self.BUTTON_REMAP = ['Remap', '重新关联'][index]
     self.BUTTON_MAP = ['Map', '关联'][index]
     self.BUTTON_CANCEL = ['Cancel', '取消'][index]
     self.BUTTON_SAVE = ['Save', '保存'][index]
+    self.BUTTON_DEVICE_UNPLUGGED = ['Device Unplugged', '设备已拔出'][index]
+    self.BUTTON_START_OPERATION = ['Start Operation', '开始'][index]
 
     # Alerts
     self.ALERT_NO_ATFA = [
@@ -231,6 +246,9 @@ class AtftString(object):
     self.ALERT_AUTO_PROV_NO_PRODUCT = [
         'Cannot enter auto provision mode\nNo product specified!',
         '无法开启自动模式\n没有选择产品！'][index]
+    self.ALERT_AUTO_PROV_NO_KEYS_LEFT = [
+        'Cannot enter auto provision mode\nNo keys left in ATFA!',
+        '无法开启自动模式\n没有剩余密钥！'][index]
     self.ALERT_PROV_NO_SELECTED = [
         "Can't Provision! No target device selected!",
         '无法传输密钥！目标设备没有选择！'][index]
@@ -259,8 +277,9 @@ class AtftString(object):
         'Failed to create log!',
         '无法创建日志文件！'][index]
     self.ALERT_FAIL_TO_PARSE_CONFIG = [
-        'Failed to find or parse config file!',
-        '无法找到或解析配置文件！'][index]
+        'Failed to find or parse config file, please check your config file'
+        ' version!',
+        '无法找到或解析配置文件，请确认你的配置文件与软件版本一致！'][index]
     self.ALERT_NO_DEVICE = [
         'No devices found!',
         '无设备！'][index]
@@ -303,7 +322,10 @@ class AtftString(object):
         '无法传输密钥给一个不在正确状态或者已经拥有密钥的设备！'][index]
     self.ALERT_NO_MAP_DEVICE_CHOSEN = [
         'No device location chosen for mapping!',
-        ' 未选择要关联的设备位置'][index]
+        '未选择要关联的设备位置'][index]
+    self.ALERT_NO_UNMAP_DEVICE_CHOSEN = [
+        'No device location chosen for unmapping!',
+        '未选择要取消关联的设备位置'][index]
     self.ALERT_MAP_DEVICE_TIMEOUT = [
         'Mapping Failure!\nNo ATFA device detected at any USB Location!',
         '关联失败！\n没有在任何USB口检测到ATFA设备！'][index]
@@ -329,6 +351,9 @@ class AtftString(object):
             ('设备位置' + slot.encode('utf-8') +
              '已经被关联到USB位置' + location.encode('utf-8') + ', 是否覆盖?')
         ][index]
+    self.ALERT_UNMAP = [
+        'Do you really want to unmap this USB port?',
+        '你确定要取消关联这个USB位置吗?'][index]
     self.ALERT_ADD_MORE_KEY = [
         lambda keys_left:
             'Warning - add more keys\n'
@@ -401,10 +426,27 @@ class AtftString(object):
         'continue?',
         '检测到已经有一个相同的程序在运行，如果继续运行可能会导致错误，确定要'
         '继续吗？'][index]
+    self.ALERT_NO_TARGET_DEVICE = [
+        'No Android Things device detected, please make sure your device is in '
+        'fastboot mode.',
+        '没有检测到已连接的Android Things设备，请确保设备在fastboot状态。'][index]
+    self.ALERT_MULTIPLE_TARGET_DEVICE = [
+        'More than one Android Things connected, please only plug in the one '
+        'you want to map.',
+        '检测到多个已连接的Android Things设备，请确保仅有一个想要关联的设备。'][index]
+    self.ALERT_CHANGE_MAPPING_MODE = [
+        'Detected multiple target devices! Unplug one device and click cancel '
+        'or click map to map USB locations to UI slots.',
+        '检测到多个目标设备，请拔出一个设备或者关联USB位置到一个界面上的设备槽位'][index]
+    self.ALERT_TARGET_DEVICE_UNMAPPED = [
+        'Detected a target device plugged in an unmapped USB port, this'
+        ' device will be ignored unless you map the USB port, do you want to '
+        'map the port now?',
+        '检测到一个目标设备插在一个没有被关联的USB位置上，这个设备将被忽略除非你关联USB位置'
+        '，是否关联？'][index]
 
     self.STATUS_MAPPED = ['Mapped', '已关联位置'][index]
     self.STATUS_NOT_MAPPED = ['Not mapped', '未关联位置'][index]
-    self.STATUS_MAPPING = ['Mapping', '正在关联'][index]
 
 
 class AtftAudit(object):
@@ -419,6 +461,7 @@ class AtftAudit(object):
                audit_dir,
                download_interval,
                get_file_handler,
+               handle_exception_handler,
                get_atfa_serial):
     """Initialize ATFT Audit object.
 
@@ -426,6 +469,7 @@ class AtftAudit(object):
       audit_dir: The audit file directory.
       download_interval: How often (keys) to pull audit file.
       get_file_handler: The function to get file from ATFA.
+      handle_exception_handler: The function to handle exception.
       get_atfa_serial: The function to get current ATFA serial.
     """
     self.audit_dir = audit_dir
@@ -433,6 +477,7 @@ class AtftAudit(object):
     self.download_interval = download_interval
     self.get_file_handler = get_file_handler
     self.get_atfa_serial = get_atfa_serial
+    self.handle_exception_handler = handle_exception_handler
     if not os.path.exists(self.audit_dir):
       # If audit directory does not exist, try to create it.
       try:
@@ -483,13 +528,16 @@ class AtftAudit(object):
     except DeviceNotFoundException as e:
       return False
     except FastbootFailure as e:
-      self._HandleException('E', e)
+      self.handle_exception_handler('E', e)
       return False
 
     filepath = os.path.join(
         self.audit_dir, AtftAudit.GetAuditFileName(serial))
 
-    if not self.get_file_handler(filepath, 'audit', False):
+    # If somehow we have another operation ongoing while trying to download
+    # audit file, let the download fail and do not block. Also do not give
+    # alert for automatic process.
+    if not self.get_file_handler(filepath, 'audit', False, False):
       return False
 
     # We only remove old files if we successfully pull audit file.
@@ -502,6 +550,128 @@ class AtftAudit(object):
       os.remove(oldest_file)
 
     return True
+
+
+class AtftKeyHandler(object):
+  """The class to manage key file processing."""
+
+  def __init__(self,
+               key_dir,
+               log_dir,
+               key_file_extension,
+               process_key_handler,
+               handle_exception_handler,
+               get_atfa_serial):
+    """Initialize ATFT Key object.
+
+    Args:
+      key_dir: The folder to look for key files.
+      log_dir: The log directory folder to store processed key information.
+      key_file_extension: The extension for the key file.
+      process_key_handler: The handler to store the key into the ATFA.
+      handle_exception_handler: The function to handle exception.
+      get_atfa_serial: The handler to get the ATFA serial number.
+    """
+    # Check for unprocessed key files every 5 minutes.
+    self.refresh_interval = 300
+    self.key_dir = key_dir
+    self.log_dir = log_dir
+    self.key_file_extension = key_file_extension
+    self.process_key_handler = process_key_handler
+    self.handle_exception_handler = handle_exception_handler
+    self.get_atfa_serial = get_atfa_serial
+    self.timer = None
+    self.processed_keys = {}
+
+  def StartProcessKey(self):
+    """Start periodically processing keys in the key_dir."""
+    if not self.key_dir or not os.path.exists(self.key_dir):
+      return
+    for key_log_file in os.listdir(self.log_dir):
+      if not key_log_file.startswith('ATFA') or not key_log_file.endswith('.log'):
+        continue
+      atfa_id = key_log_file.replace('.log', '')
+      try:
+        with open(os.path.join(self.log_dir, key_log_file), 'r') as log_file:
+          self.processed_keys[atfa_id] = sets.Set()
+          for file_name in log_file:
+            self.processed_keys[atfa_id].add(file_name.replace('\n', ''))
+      except IOError:
+        continue
+    self.ProcessKeyFile()
+
+  def StopProcessKey(self):
+    """End the processing."""
+    if self.timer:
+      self.timer.cancel()
+    self.timer = None
+
+  def ProcessKeyFile(self):
+    """Read unprocessed key files from the key directory and process them."""
+    key_files  = []
+    atfa_id = None
+    self.timer = threading.Timer(self.refresh_interval, self.ProcessKeyFile)
+    self.timer.start()
+    try:
+      atfa_id = self.get_atfa_serial()
+    except (DeviceNotFoundException, FastbootFailure):
+      # Either ATFA does not exist or something wrong with it, ignore and
+      # try again next time.
+      return
+
+    for key_file in os.listdir(self.key_dir):
+      if not key_file.endswith(self.key_file_extension.replace("*.", "")):
+        continue
+      if not key_file.startswith(atfa_id):
+        continue
+      if (atfa_id in self.processed_keys and
+          key_file in self.processed_keys[atfa_id]):
+        continue
+      if os.path.isfile(os.path.join(self.key_dir, key_file)):
+        key_files.append(key_file)
+
+    for key_file in key_files:
+      key_path = os.path.join(self.key_dir, key_file)
+      try:
+        self.process_key_handler(key_path, True)
+        # Process succeed, record the key file name.
+        self.WriteToLog(key_file, atfa_id)
+      except DeviceNotFoundException:
+        continue
+      except FastbootFailure as e:
+        # If the process fails, this may because the key bundle file is being
+        # written to, the key bundle corrupts or other ephemeral errors that
+        # might be fixed in another try. As a result, we don't write it to
+        # log and let it automatically retry unless the error is that the key
+        # is already processed.
+        self.handle_exception_handler('E', e)
+        if KEYBUNDLE_PROCESSED_MESSAGE in e.msg:
+          self.WriteToLog(key_file, atfa_id)
+
+  def WriteToLog(self, key_file_name, atfa_id):
+    """Record key-processed information.
+
+    Args:
+      key_file_name: The file name for the key that has been processed.
+      atfa_id: The ATFA ID this key file is for.
+    """
+    if atfa_id not in self.processed_keys:
+      self.processed_keys[atfa_id] = sets.Set()
+    self.processed_keys[atfa_id].add(key_file_name)
+
+    key_log_file = os.path.join(self.log_dir, '{}.log'.format(atfa_id))
+    if not os.path.exists(key_log_file):
+      try:
+        log_file = open(key_log_file, 'w+')
+        log_file.close()
+      except IOError:
+        return
+    try:
+      with open(key_log_file, 'a+') as log_file:
+        log_file.write(key_file_name + '\n')
+        log_file.flush()
+    except IOError:
+      return
 
 
 class AtftLog(object):
@@ -890,22 +1060,22 @@ class AppSettingsDialog(wx.Dialog):
   """
 
   def __init__(self, atft_string,
-               map_usb_location_handler,
+               unmap_usb_location_handler,
+               manual_map_usb_location_handler,
                map_usb_to_slot_handler,
                change_language_handler,
                change_password_handler,
-               cleanup_handler,
                language_index,
                device_usb_locations):
     """Initiate the dialog using the atft class instance.
 
     Args:
       atft_string: The class for string constants.
-      map_usb_location_handler: The handler for clicking 'map' button
+      unmap_usb_location_handler: The handler for clicking 'unmap' button.
+      manual_map_usb_location_handler: The handler for clicking 'map' button.
       map_usb_to_slot_handler: The handler for clicking each slot.
       change_language_handler: The handler for changing language.
       change_password_handler: The handler for changing password.
-      cleanup_handler: The handler for cleaning up status.
       language_index: The language index.
       device_usb_locations: The device usb location mapping.
     """
@@ -913,11 +1083,11 @@ class AppSettingsDialog(wx.Dialog):
     self.settings = []
     self.menu_items = []
     self.current_setting = None
-    self.map_usb_location_handler = map_usb_location_handler
+    self.unmap_usb_location_handler = unmap_usb_location_handler
+    self.manual_map_usb_location_handler = manual_map_usb_location_handler
     self.map_usb_to_slot_handler = map_usb_to_slot_handler
     self.change_language_handler = change_language_handler
     self.change_password_handler = change_password_handler
-    self.cleanup_handler = cleanup_handler
     self.language_index = language_index
     self.device_usb_locations = device_usb_locations
 
@@ -966,26 +1136,33 @@ class AppSettingsDialog(wx.Dialog):
         id=wx.ID_CANCEL)
     button_map = wx.Button(
         self, label=self.atft_string.BUTTON_MAP, size=(130, 30), id=wx.ID_ANY)
-    button_font = wx.Font(12, wx.DEFAULT, wx.NORMAL, wx.FONTWEIGHT_NORMAL)
+    button_unmap = wx.Button(
+        self, label=self.atft_string.BUTTON_UNMAP, size=(130, 30),
+        id=wx.ID_ANY)
     button_save = wx.Button(
         self, label=self.atft_string.BUTTON_SAVE, size=(130, 30), id=wx.ID_ANY)
+    button_font = wx.Font(12, wx.DEFAULT, wx.NORMAL, wx.FONTWEIGHT_NORMAL)
     button_map.SetFont(button_font)
+    button_unmap.SetFont(button_font)
     button_cancel.SetFont(button_font)
     button_save.SetFont(button_font)
 
     buttons_sizer.Add(button_cancel)
     buttons_sizer.Add(button_map, 0, wx.LEFT, 10)
+    buttons_sizer.Add(button_unmap, 0, wx.LEFT, 10)
     buttons_sizer.Add(button_save, 0, wx.LEFT, 10)
 
     self.button_cancel = button_cancel
     self.button_map = button_map
+    self.button_unmap = button_unmap
     self.button_save = button_save
     self.buttons_sizer = buttons_sizer
     self.panel_sizer.AddSpacer(20)
     self.panel_sizer.Add(buttons_sizer, 0, wx.ALIGN_RIGHT | wx.RIGHT, 10)
 
     # Bind handlers
-    self.button_map.Bind(wx.EVT_BUTTON, self.map_usb_location_handler)
+    self.button_map.Bind(wx.EVT_BUTTON, self.manual_map_usb_location_handler)
+    self.button_unmap.Bind(wx.EVT_BUTTON, self.unmap_usb_location_handler)
     self.button_cancel.Bind(wx.EVT_BUTTON, self.OnExit)
     self.button_save.Bind(wx.EVT_BUTTON, self.OnSaveSetting)
 
@@ -1009,10 +1186,10 @@ class AppSettingsDialog(wx.Dialog):
     usb_mapping_panel_sizer.Add(usb_mapping_title, 0, wx.EXPAND | wx.ALL, 10)
     usb_mapping_panel_sizer.AddSpacer(10)
     usb_mapping_title_font = wx.Font(
-        12, wx.DEFAULT, wx.NORMAL, wx.FONTWEIGHT_NORMAL)
+        10, wx.DEFAULT, wx.NORMAL, wx.FONTWEIGHT_NORMAL)
     usb_mapping_title.SetFont(usb_mapping_title_font)
     self.dev_mapping_components = Atft.CreateTargetDeviceList(
-        usb_mapping_panel, usb_mapping_panel_sizer, True)
+        usb_mapping_panel, usb_mapping_panel_sizer, True)[0: TARGET_DEV_SIZE]
     i = 0
     for dev_component in self.dev_mapping_components:
       handler = lambda event, index=i : self.map_usb_to_slot_handler(
@@ -1142,6 +1319,7 @@ class AppSettingsDialog(wx.Dialog):
     """
     self.button_save.Hide()
     self.button_map.Show()
+    self.button_unmap.Show()
     self.buttons_sizer.Layout()
     self.current_setting = self.usb_mapping_panel
     self.current_menu = self.menu_map_usb
@@ -1155,6 +1333,7 @@ class AppSettingsDialog(wx.Dialog):
     """
     self.button_save.Show()
     self.button_map.Hide()
+    self.button_unmap.Hide()
     self.buttons_sizer.Layout()
     self.current_setting = self.language_setting
     self.current_menu = self.menu_language
@@ -1163,6 +1342,7 @@ class AppSettingsDialog(wx.Dialog):
   def ShowPasswordSetting(self, event):
     self.button_save.Show()
     self.button_map.Hide()
+    self.button_unmap.Hide()
     self.buttons_sizer.Layout()
     self.current_setting = self.password_setting
     self.current_menu = self.menu_set_password
@@ -1204,7 +1384,6 @@ class AppSettingsDialog(wx.Dialog):
     """
     self.original_password_input.SetValue('')
     self.new_password_input.SetValue('')
-    self.cleanup_handler()
     event.Skip()
 
 
@@ -1252,6 +1431,14 @@ class Atft(wx.Frame):
   ID_TOOL_PROVISION = 1
   ID_TOOL_CLEAR = 2
 
+  # The mapping mode when no USB location has been mapped and there is only one
+  # target device.
+  SINGLE_DEVICE_MODE = 0
+
+  # The mapping mode when at least one USB location has been mapped to a UI
+  # slot.
+  MULTIPLE_DEVICE_MODE = 1
+
   def __init__(self):
     # If this is set to True, no prerequisites would be checked against manual
     # operation, such as you can do key provisioning before fusing the vboot key.
@@ -1274,7 +1461,7 @@ class Atft(wx.Frame):
 
     self.SetLanguage()
 
-    self.atft_string.TITLE += ' ' + self.atft_version
+    self.atft_string.TITLE += ' %s' % self.atft_version
 
     # The atft_manager instance to manage various operations.
     self.atft_manager = self.CreateAtftManager()
@@ -1282,19 +1469,16 @@ class Atft(wx.Frame):
     # The target devices refresh timer object.
     self.refresh_timer = None
 
-    # The callback to wait for the appearance of an ATFA device for USB location
-    # mapping.
-    self.wait_atfa_callback = None
-
-    # The field to sort target devices
-    self.sort_by = self.atft_manager.SORT_BY_LOCATION
-
     # List of serial numbers for the devices in auto provisioning mode.
     self.auto_dev_serials = []
 
     # Store the last refreshed target list, we use this list to prevent
     # refreshing the same list.
     self.last_target_list = []
+
+    # List of serial numbers of the target devices that are not mapped and
+    # ignored.
+    self.ignored_unmapped_device_serials = sets.Set()
 
     # Indicate whether in auto provisioning mode.
     self.auto_prov = False
@@ -1317,6 +1501,10 @@ class Atft(wx.Frame):
     self.first_key_alert_shown = False
     self.second_key_alert_shown = False
 
+    # Lock to indicate whether it is currently checking mapping mode to prevent
+    # two checks to happen at the same time.
+    self.checking_mapping_mode_lock = threading.Lock()
+
     # Lock to make sure only one device is doing auto provisioning at one time.
     self.auto_prov_lock = threading.Lock()
 
@@ -1326,7 +1514,14 @@ class Atft(wx.Frame):
     # Supervisor Mode
     self.sup_mode = True
 
+    # Whether start screen is shown
+    self.start_screen_shown = False
+
     self.InitializeUI()
+
+    if self.configs == None:
+      self.ShowAlert(self.atft_string.ALERT_FAIL_TO_PARSE_CONFIG)
+      sys.exit(0)
 
     self.CreateShortCuts()
 
@@ -1334,15 +1529,14 @@ class Atft(wx.Frame):
 
     self.audit = self.CreateAtftAudit()
 
-    if self.configs == None:
-      self.ShowAlert(self.atft_string.ALERT_FAIL_TO_PARSE_CONFIG)
-      sys.exit(0)
+    self.key_handler = self.CreateAtftKeyHandler()
+    self.key_handler.StartProcessKey()
 
     if not self.log.log_dir_file:
       self._SendAlertEvent(self.atft_string.ALERT_FAIL_TO_CREATE_LOG)
 
     if (not self.log.CheckInstanceRunning() and
-        not self._ShowWarning(self.atft_string.ALERT_INSTANCE_RUNNING)):
+        not self.ShowWarning(self.atft_string.ALERT_INSTANCE_RUNNING)):
         sys.exit(0)
 
     self.log.Info('Program', 'Program start')
@@ -1379,24 +1573,53 @@ class Atft(wx.Frame):
       map_usb: Whether the target list is for USB location mapping.
     Returns:
       A list of DevComponent object that contains necessary information and UI
-        element about each target device.
+        element about each target device. The last one is a special component
+        object for a single unmapped device in SINGLE_DEVICE_MODE.
     """
     # target device output components
-    target_dev_components = []
+    target_devs_components = []
 
     # The scale of the display size. We need a smaller version of the target
     # device list for the settings page, so we can use this scale factor to
     # scale the panel's size.
     scale = 1
-
     if map_usb:
       scale = 0.9
+
+    single_panel_width = 270
+    serial_number_alignement = wx.ALIGN_LEFT
+    serial_number_width = 180
+    serial_number_height = 20
+    serial_font_size = 9
+    status_font_size = 18
+    if map_usb:
+      status_font_size = 20
+
+    component_count = TARGET_DEV_SIZE
+    if not map_usb:
+      # If this is not for mapping usb slots. We create an additional slot
+      # for the single unmapped device.
+      component_count += 1
 
     # Device Output Window
     devices_list = wx.GridSizer(2, 3, 40 * scale, 0)
     parent_sizer.Add(devices_list, flag=wx.BOTTOM, border=20)
 
-    for i in range(TARGET_DEV_SIZE):
+    for i in range(0, component_count):
+      if i == TARGET_DEV_SIZE:
+        # This is the special panel for unmapped single device mode.
+        # We make the panel larger
+        scale = 2
+        # We align the serial number in the center
+        serial_number_alignement = wx.ALIGN_CENTRE_HORIZONTAL
+        # We make the serial number wider because no index.
+        serial_number_width = single_panel_width
+        serial_number_height = 24
+        # We make the serial number larger
+        serial_font_size = 14
+        # We make the status display larger
+        status_font_size = 32
+
       dev_component = DevComponent(i)
       # Create each target device panel.
       target_devs_output_panel = wx.Window(
@@ -1407,7 +1630,7 @@ class Atft(wx.Frame):
       # Create the title panel.
       target_devs_output_title = wx.Window(
           target_devs_output_panel, style=wx.BORDER_NONE,
-          size=(270 * scale, 50 * scale))
+          size=(single_panel_width * scale, 50 * scale))
       target_devs_output_title.SetBackgroundColour(COLOR_WHITE)
       # Don't accept user input, otherwise user input would change the style.
       target_devs_output_title_sizer = wx.BoxSizer(wx.HORIZONTAL)
@@ -1418,24 +1641,35 @@ class Atft(wx.Frame):
       target_devs_output_number = wx.StaticText(
           target_devs_output_title, wx.ID_ANY, str(i + 1).zfill(2))
       dev_component.index_text = target_devs_output_number
-      target_devs_output_title_sizer.Add(
-          target_devs_output_number, 0, wx.ALL, 10)
       number_font = wx.Font(
           18, wx.FONTFAMILY_SWISS, wx.NORMAL, wx.FONTWEIGHT_BOLD)
       target_devs_output_number.SetForegroundColour(COLOR_DARK_GREY)
       target_devs_output_number.SetFont(number_font)
+      if i == TARGET_DEV_SIZE:
+        # We do not show index for the special panel
+        target_devs_output_number.Show(False)
+      else:
+        target_devs_output_title_sizer.Add(
+            target_devs_output_number, 0, wx.ALL, 10)
 
       # The serial number in the title bar.
       target_devs_output_serial = wx.StaticText(
-          target_devs_output_title, wx.ID_ANY, '')
+          target_devs_output_title,
+          id=wx.ID_ANY,
+          style=(wx.ST_NO_AUTORESIZE | serial_number_alignement |
+                 wx.ST_ELLIPSIZE_END),
+          name='')
       target_devs_output_serial.SetForegroundColour(COLOR_BLACK)
-      target_devs_output_serial.SetMinSize((180 * scale, 15))
-      target_devs_output_title_sizer.Add(
-          target_devs_output_serial, 0, wx.TOP, 18)
+      target_devs_output_serial.SetMinSize(
+          (serial_number_width * scale, serial_number_height))
+
       serial_font = wx.Font(
-          9, wx.FONTFAMILY_MODERN, wx.NORMAL, wx.FONTWEIGHT_NORMAL)
+          serial_font_size, wx.FONTFAMILY_MODERN, wx.NORMAL,
+          wx.FONTWEIGHT_NORMAL)
       target_devs_output_serial.SetFont(serial_font)
       dev_component.serial_text = target_devs_output_serial
+      target_devs_output_title_sizer.Add(
+          target_devs_output_serial, 0, wx.TOP, 18)
 
       # The selected icon in the title bar
       selected_image = wx.Image('selected.png', type=wx.BITMAP_TYPE_PNG)
@@ -1447,7 +1681,7 @@ class Atft(wx.Frame):
       # The device status panel.
       target_devs_output_status = wx.Window(
           target_devs_output_panel, style=wx.BORDER_NONE,
-          size=(270 * scale, 110 * scale))
+          size=(single_panel_width * scale, 110 * scale))
       target_devs_output_status.SetBackgroundColour(COLOR_GREY)
       target_devs_output_status_sizer = wx.BoxSizer(wx.HORIZONTAL)
       target_devs_output_status.SetSizer(target_devs_output_status_sizer)
@@ -1457,11 +1691,9 @@ class Atft(wx.Frame):
       device_status_string = ''
       target_devs_output_status_info = wx.StaticText(
           target_devs_output_status, wx.ID_ANY, device_status_string)
-      font_size = 18
-      if map_usb:
-        font_size = 20
       status_font = wx.Font(
-          font_size, wx.FONTFAMILY_SWISS, wx.NORMAL, wx.FONTWEIGHT_NORMAL)
+          status_font_size, wx.FONTFAMILY_SWISS, wx.NORMAL,
+          wx.FONTWEIGHT_NORMAL)
       target_devs_output_status_info.SetForegroundColour(COLOR_BLACK)
       target_devs_output_status_info.SetFont(status_font)
       dev_component.status = target_devs_output_status_info
@@ -1483,12 +1715,14 @@ class Atft(wx.Frame):
       target_devs_output_panel_sizer_wrap = wx.BoxSizer(wx.HORIZONTAL)
       target_devs_output_panel_sizer_wrap.Add(target_devs_output_panel)
       target_devs_output_panel_sizer_wrap.AddSpacer(15 * scale)
+      if i != TARGET_DEV_SIZE:
+        # We don't add the special panel as a child of devices_list,
+        # instead, it should be same level as devices_list.
+        devices_list.Add(
+            target_devs_output_panel_sizer_wrap, 0, wx.LEFT | wx.RIGHT, 10)
+      target_devs_components.append(dev_component)
 
-      devices_list.Add(
-          target_devs_output_panel_sizer_wrap, 0, wx.LEFT | wx.RIGHT, 10)
-      target_dev_components.append(dev_component)
-
-    return target_dev_components
+    return target_devs_components
 
   @staticmethod
   def VerifyPassword(password, password_hash):
@@ -1539,7 +1773,16 @@ class Atft(wx.Frame):
     return AtftAudit(self.audit_dir,
                      self.audit_interval,
                      self._GetFileFromATFA,
+                     self._HandleException,
                      self.atft_manager.GetATFASerial)
+
+  def CreateAtftKeyHandler(self):
+    return AtftKeyHandler(self.key_dir,
+                   self.log_dir,
+                   self.key_file_extension,
+                   self._ProcessKey,
+                   self._HandleException,
+                   self.atft_manager.GetATFASerial)
 
   def ParseConfigFile(self):
     """Parse the configuration file and read in the necessary configurations.
@@ -1548,7 +1791,7 @@ class Atft(wx.Frame):
       The parsed configuration map.
     """
     # Give default values
-    self.atft_version = 'v0.0'
+    self.atft_version = ''
     self.compatible_atfa_version = '0'
     self.device_refresh_interval = 1.0
     self.default_key_threshold_1 = None
@@ -1565,6 +1808,8 @@ class Atft(wx.Frame):
     self.product_attribute_file_extension = '*.atpa'
     self.key_file_extension = '*.atfa'
     self.update_file_extension = '*.upd'
+    self.key_dir = None
+    self.mapping_mode = self.SINGLE_DEVICE_MODE
 
     # The list to store the device location for each target device slot. If the
     # slot is not mapped, it will be None.
@@ -1584,6 +1829,14 @@ class Atft(wx.Frame):
 
     try:
       self.atft_version = str(configs['ATFT_VERSION'])
+      if self.atft_version != "v%.1f" % VERSION:
+        # Config file version mismatch.
+        if VERSION == 3.0 and self.atft_version == 'v2.0':
+          # 3.0 is compatible with v2.0 config file. Update the config version.
+          self.atft_version = 'v3.0'
+        else:
+          return None
+
       self.compatible_atfa_version = str(configs['COMPATIBLE_ATFA_VERSION'])
       self.device_refresh_interval = float(configs['DEVICE_REFRESH_INTERVAL'])
       if 'DEFAULT_KEY_THRESHOLD_1' in configs:
@@ -1610,6 +1863,28 @@ class Atft(wx.Frame):
         self.provision_steps = configs['PROVISION_STEPS']
       if 'AUDIT_INTERVAL' in configs:
         self.audit_interval = int(configs['AUDIT_INTERVAL'])
+      if 'KEY_DIR' in configs:
+        self.key_dir = configs['KEY_DIR']
+
+      # For some SoC, a reboot is not required after locking down bootloader
+      # since it will reboot itself. 'SKIP_REBOOT' should be configured to True
+      # for this case.
+      if 'SKIP_REBOOT' in configs:
+        self.skip_reboot = configs['SKIP_REBOOT']
+      else:
+        self.skip_reboot = False
+
+      device_usb_locations_initialized = False
+      for i in range(TARGET_DEV_SIZE):
+        if self.device_usb_locations[i]:
+          device_usb_locations_initialized = True
+      if not device_usb_locations_initialized:
+        # If the devic usb location is not initialized, the mapping mode
+        # should be single_device
+        self.mapping_mode = self.SINGLE_DEVICE_MODE
+      else:
+        self.mapping_mode = self.MULTIPLE_DEVICE_MODE
+
     except (KeyError, ValueError):
       return None
 
@@ -1703,6 +1978,8 @@ class Atft(wx.Frame):
     self.configs['DEVICE_USB_LOCATIONS'] = self.device_usb_locations
     self.configs['PASSWORD_HASH'] = self.password_hash
     self.configs['LANGUAGE'] = self.language
+    if self.atft_version:
+      self.configs['ATFT_VERSION'] = self.atft_version
     config_file_path = os.path.join(self._GetCurrentPath(), self.CONFIG_FILE)
     with open(config_file_path, 'w') as config_file:
       config_file.write(json.dumps(self.configs, sort_keys=True, indent=4))
@@ -1791,11 +2068,11 @@ class Atft(wx.Frame):
     # App Settings Dialog
     self.app_settings_dialog = AppSettingsDialog(
         self.atft_string,
-        self.MapUSBLocationToSlot,
+        self.UnmapUSBLocationToSlot,
+        self.ManualMapUSBLocationToSlot,
         self.MapUSBToSlotHandler,
         self.ChangeLanguage,
         self.ChangePassword,
-        self.ClearATFADiscoveryCallback,
         self.GetLanguageIndex(),
         self.device_usb_locations)
     self.app_settings_dialog.CreateDialog(
@@ -1831,6 +2108,15 @@ class Atft(wx.Frame):
         self.atft_string.DIALOG_INPUT_PASSWORD,
         self.atft_string.DIALOG_PASSWORD)
 
+    self.change_mapping_mode_dialog = wx.MessageDialog(
+        self,
+        self.atft_string.ALERT_CHANGE_MAPPING_MODE,
+        self.atft_string.TITLE_MULTIPLE_DEVICE_DETECTED,
+        style=wx.YES_NO | wx.ICON_EXCLAMATION)
+    self.change_mapping_mode_dialog.SetYesNoLabels(
+        self.atft_string.BUTTON_MAP_USB_LOCATION,
+        self.atft_string.BUTTON_DEVICE_UNPLUGGED)
+
     self._CreateBindEvents()
 
     self.main_box.Layout()
@@ -1840,6 +2126,10 @@ class Atft(wx.Frame):
 
     # Display correct target device active/non-active status.
     self._PrintTargetDevices()
+
+    # Change the UI according to the mapping mode.
+    # (Single device mode or multiple device mode)
+    self._ChangeMappingMode()
 
   def CreateShortCuts(self):
     """Create hot key bindings. """
@@ -1852,6 +2142,10 @@ class Atft(wx.Frame):
     accel_entries.append(
         wx.AcceleratorEntry(wx.ACCEL_ALT, ord('T'), event_id))
     self.Bind(wx.EVT_MENU, self._OnFocusTargetDevList, id=event_id)
+    event_id = wx.NewId()
+    accel_entries.append(
+        wx.AcceleratorEntry(wx.ACCEL_ALT, ord('O'), event_id))
+    self.Bind(wx.EVT_MENU, self.OnChangeAutoProv, id=event_id)
     event_id = wx.NewId()
     accel_entries.append(
         wx.AcceleratorEntry(wx.ACCEL_NORMAL, wx.WXK_TAB, event_id))
@@ -1870,7 +2164,7 @@ class Atft(wx.Frame):
     """
     if not self.sup_mode:
       return
-    self.target_dev_components[0].panel.SetFocus()
+    self.target_devs_components[0].panel.SetFocus()
 
   def _OnPressTab(self, event):
     """Handler when 'tab' is pressed. Change focus on target device slot.
@@ -1885,9 +2179,9 @@ class Atft(wx.Frame):
 
     # If the current focus is on target d
     for i in range(0, TARGET_DEV_SIZE):
-      if window == self.target_dev_components[i].panel:
+      if window == self.target_devs_components[i].panel:
         j = (i + 1) % TARGET_DEV_SIZE
-        self.target_dev_components[j].panel.SetFocus()
+        self.target_devs_components[j].panel.SetFocus()
         return
 
   def _OnPressEnter(self, event):
@@ -1900,7 +2194,7 @@ class Atft(wx.Frame):
     """
     window = wx.Window.FindFocus()
     for i in range(0, TARGET_DEV_SIZE):
-      if window == self.target_dev_components[i].panel:
+      if window == self.target_devs_components[i].panel:
         window.QueueEvent(wx.MouseEvent(wx.wxEVT_LEFT_DOWN));
         return
 
@@ -2041,8 +2335,6 @@ class Atft(wx.Frame):
     self.button_supervisor_toggle.SetFont(button_supervisor_font)
     self.button_supervisor_toggle.SetForegroundColour(COLOR_BLACK)
     self.button_supervisor_toggle.Hide()
-    header_panel_right_sizer.Add(
-        self.button_supervisor_toggle, 0, wx.ALIGN_RIGHT)
     self.header_panel_right_sizer = header_panel_right_sizer
 
     self.Bind(wx.EVT_BUTTON, self._OnToggleSupButton, self.button_supervisor)
@@ -2089,12 +2381,35 @@ class Atft(wx.Frame):
     self.target_devs_title.SetFont(target_dev_font)
     self.target_devs_title_sizer = wx.BoxSizer(wx.HORIZONTAL)
     self.target_devs_title_sizer.Add(self.target_devs_title, 0, wx.LEFT, 10)
+    auto_prov_button_font = wx.Font(
+        12, wx.FONTFAMILY_SWISS, wx.NORMAL, wx.FONTWEIGHT_NORMAL)
+    self.autoprov_button = wx.ToggleButton(
+        target_devs_panel, id=wx.ID_ANY,
+        label=self.atft_string.BUTTON_START_OPERATION)
+    self.autoprov_button.SetFont(auto_prov_button_font)
+    self.Bind(wx.EVT_TOGGLEBUTTON, self.OnToggleAutoProv, self.autoprov_button)
+    # The vertical sizer to occupy all the right side space so that the button
+    # could align right.
+    right_sizer = wx.BoxSizer(wx.VERTICAL)
+    self.target_devs_title_sizer.Add(right_sizer, 1)
+    right_sizer.Add(
+        self.autoprov_button, 0, wx.ALIGN_RIGHT | wx.RIGHT, 25)
+    target_devs_panel_sizer.Add(
+        self.target_devs_title_sizer, 1, wx.TOP | wx.BOTTOM | wx.EXPAND, 10)
+    target_devs_list_sizer = wx.BoxSizer(wx.HORIZONTAL)
+    components = Atft.CreateTargetDeviceList(
+        target_devs_panel, target_devs_list_sizer)
+    self.target_devs_components = components[0: TARGET_DEV_SIZE]
+    # The last target device components is a special component for single
+    # unmapped device in SINGLE_DEVICE_MODE.
+    self.unmapped_target_dev_component = components[TARGET_DEV_SIZE]
+    # The active state for the unmapped target device is also True
+    self.unmapped_target_dev_component.active = True
 
     target_devs_panel_sizer.Add(
-        self.target_devs_title_sizer, 0, wx.TOP | wx.BOTTOM, 10)
-
-    self.target_dev_components = Atft.CreateTargetDeviceList(
-        target_devs_panel, target_devs_panel_sizer)
+        self.unmapped_target_dev_component.panel, 0, wx.ALIGN_CENTER)
+    target_devs_panel_sizer.Add(target_devs_list_sizer, 0)
+    self.unmapped_target_dev_component.panel.Show(False)
 
     target_devs_panel.SetSizerAndFit(target_devs_panel_sizer)
     target_devs_panel.SetBackgroundColour(COLOR_WHITE)
@@ -2196,9 +2511,21 @@ class Atft(wx.Frame):
     button_choose_product.SetFont(font)
     button_choose_product.SetBackgroundColour(COLOR_DARK_GREY)
     button_choose_product.SetForegroundColour(COLOR_WHITE)
-
     start_screen_sizer.Add(button_choose_product, 0, wx.ALIGN_CENTER)
     button_choose_product.Bind(wx.EVT_BUTTON, self.ChooseProduct)
+
+    button_skip_product = wx.Button(
+        self.start_screen,
+        label=self.atft_string.MENU_SKIP_PRODUCT,
+        size=(150, 30))
+    font = wx.Font(10, wx.DEFAULT, wx.NORMAL, wx.FONTWEIGHT_NORMAL)
+    button_skip_product.SetFont(font)
+    button_skip_product.SetBackgroundColour(COLOR_DARK_GREY)
+    button_skip_product.SetForegroundColour(COLOR_LIGHT_GREY_TEXT)
+    start_screen_sizer.AddSpacer(20)
+    start_screen_sizer.Add(button_skip_product, 0, wx.ALIGN_CENTER)
+    button_skip_product.Bind(wx.EVT_BUTTON, self.SkipProduct)
+
     self.start_screen.Layout()
     self.SetSize(self.start_screen.GetSize())
     self.CenterOnParent()
@@ -2341,28 +2668,61 @@ class Atft(wx.Frame):
       return
     self._CreateThread(self._Shutdown)
 
+  def OnChangeAutoProv(self, event):
+    """Change the auto provisioning mode and the button status.
+
+    Args:
+      event: The triggering event.
+    """
+    if self.autoprov_button.GetValue():
+      self.autoprov_button.SetValue(False)
+    else:
+      self.autoprov_button.SetValue(True)
+    self.OnToggleAutoProv(None)
+
+  def OnToggleAutoProv(self, event):
+    """Toggle the auto provisioning mode.
+
+    Args:
+      event: The triggering event.
+    """
+    if self.autoprov_button.GetValue():
+      self.OnEnterAutoProv()
+    else:
+      self.OnLeaveAutoProv()
+
   def OnEnterAutoProv(self):
     """Enter auto provisioning mode."""
     if self.auto_prov:
       return
-    if (self.atft_manager.GetATFADevice() and
-        self._GetCachedATFAKeysLeft() > 0 and
-        (self.atft_manager.product_info or self.atft_manager.som_info)):
-      # If product info file is chosen and atfa device is present and there are
-      # keys left. Enter auto provisioning mode.
-      self.auto_prov = True
-      self.first_key_alert_shown = False
-      self.second_key_alert_shown = False
-      message = 'Automatic key provisioning start'
-      self.PrintToCommandWindow(message)
-      self.log.Info('Autoprov', message)
+    if not self.atft_manager.GetATFADevice():
+      self.ShowAlert(self.atft_string.ALERT_AUTO_PROV_NO_ATFA)
+      self.autoprov_button.SetValue(False)
+      return
+    if not self.atft_manager.product_info and not self.atft_manager.som_info:
+      self.ShowAlert(self.atft_string.ALERT_AUTO_PROV_NO_PRODUCT)
+      self.autoprov_button.SetValue(False)
+      return
+    if not self._GetCachedATFAKeysLeft():
+      self.ShowAlert(self.atft_string.ALERT_AUTO_PROV_NO_KEYS_LEFT)
+      self.autoprov_button.SetValue(False)
+      return
+
+    # If product info file is chosen and atfa device is present and there are
+    # keys left. Enter auto provisioning mode.
+    self.auto_prov = True
+    self.first_key_alert_shown = False
+    self.second_key_alert_shown = False
+    message = 'Automatic key provisioning start'
+    self.PrintToCommandWindow(message)
+    self.log.Info('Autoprov', message)
 
   def OnLeaveAutoProv(self):
     """Leave auto provisioning mode."""
     if not self.auto_prov:
       return
     self.auto_prov = False
-    for device in self._GetTargetDevices():
+    for device in self._GetAvailableDevices():
       # Change all waiting devices' status to it's original state.
       if device.provision_status == ProvisionStatus.WAITING:
         self.atft_manager.CheckProvisionStatus(device)
@@ -2381,7 +2741,6 @@ class Atft(wx.Frame):
     else:
       self.button_supervisor_toggle.SetPosition((630,20))
       self.button_supervisor_toggle.Show(True)
-      self.button_supervisor_toggle.Layout()
       self.button_supervisor_toggle.SetSize(250, 30)
       self.button_supervisor_toggle.Raise()
 
@@ -2405,9 +2764,10 @@ class Atft(wx.Frame):
   def OnLeaveSupMode(self):
     """Leave supervisor mode"""
     message = 'Leave supervisor mode'
+
      # Clear all the selected target devices.
     for index in range(0, TARGET_DEV_SIZE):
-      if self.target_dev_components[index].selected:
+      if self.target_devs_components[index].selected:
         self._DeviceSelectHandler(None, index)
     self.PrintToCommandWindow(message)
     self.log.Info('Supmode', message)
@@ -2416,7 +2776,7 @@ class Atft(wx.Frame):
         self.atft_string.BUTTON_ENTER_SUP_MODE)
     self.main_box.Hide(self.cmd_output_wrap)
     self.SetMenuBar(None)
-    self.OnEnterAutoProv()
+    self.autoprov_button.Show(True)
 
   def OnEnterSupMode(self):
     """Enter supervisor mode, ask for credential."""
@@ -2436,7 +2796,9 @@ class Atft(wx.Frame):
           self.atft_string.BUTTON_LEAVE_SUP_MODE)
       self.SetMenuBar(self.menubar)
       self.cmd_output_wrap.Show()
+      self.autoprov_button.SetValue(False)
       self.OnLeaveAutoProv()
+      self.autoprov_button.Show(False)
     else:
       e = PasswordErrorException()
       # Log the wrong password event.
@@ -2462,7 +2824,8 @@ class Atft(wx.Frame):
     is_som_key = (self.atft_manager.som_info is not None)
     for serial in selected_serials:
       target_dev = self.atft_manager.GetTargetDevice(serial)
-      if not target_dev:
+      if (not target_dev or
+          target_dev.provision_status == ProvisionStatus.REBOOT_IN_PROGRESS):
         continue
       status = target_dev.provision_status
       if (self.test_mode):
@@ -2474,7 +2837,7 @@ class Atft(wx.Frame):
         if ((target_dev.provision_state.product_provisioned and not is_som_key)
             or
             (target_dev.provision_state.som_provisioned and is_som_key)):
-          if not self._ShowWarning(
+          if not self.ShowWarning(
               self.atft_string.ALERT_REPROVISION(target_dev)):
             continue
         target_dev.provision_status = ProvisionStatus.WAITING
@@ -2584,6 +2947,41 @@ class Atft(wx.Frame):
       self.filename = filename
       self.callback = callback
 
+  def SkipProduct(self, event):
+    """User skip choosing product.
+
+    Args:
+      event: The triggering event.
+    """
+
+    if self.start_screen_shown:
+      self.HideStartScreen()
+    self._EnableDisableMenuItems(False)
+
+  def _EnableDisableMenuItems(self, enable_menu):
+    """Disable/Enable part of the menu items that require product file.
+
+    Disable/Enable all the actions that would not work if product attribute file
+    is not selected.
+
+    Args:
+      enable_menu: Whether to enable/disable menu items.
+    """
+    manual_prov_id = self.provision_menu.FindItem(
+        self.atft_string.MENU_MANUAL_PROV)
+    self.provision_menu.Enable(manual_prov_id, enable_menu)
+    manual_fuse_vboot_id = self.provision_menu.FindItem(
+        self.atft_string.MENU_MANUAL_FUSE_VBOOT)
+    self.provision_menu.Enable(manual_fuse_vboot_id, enable_menu)
+    manual_fuse_attr_id = self.provision_menu.FindItem(
+        self.atft_string.MENU_MANUAL_FUSE_ATTR)
+    self.provision_menu.Enable(manual_fuse_attr_id, enable_menu)
+    atfa_status_id = self.atfa_menu.FindItem(
+        self.atft_string.MENU_ATFA_STATUS)
+    self.atfa_menu.Enable(atfa_status_id, enable_menu)
+    purge_key_id = self.key_menu.FindItem(self.atft_string.MENU_PURGE)
+    self.key_menu.Enable(purge_key_id, enable_menu)
+
   def ChooseProduct(self, event):
     """Ask user to choose the product attributes file.
 
@@ -2634,6 +3032,11 @@ class Atft(wx.Frame):
               self.atft_manager.product_info or self.atft_manager.som_info)):
           self.audit.ResetKeysLeft()
           self._UpdateKeysLeftInATFA()
+
+        if self.atft_manager.product_info or self.atft_manager.som_info:
+          # If a product or som is chosen, enable the menu items that require
+          # a product file.
+          self._EnableDisableMenuItems(True)
 
         # If user change from one mode to another mode, change the default
         # provision steps.
@@ -2766,7 +3169,7 @@ class Atft(wx.Frame):
     except DeviceNotFoundException:
       self._SendAlertEvent(self.atft_string.ALERT_NO_ATFA)
       return
-    if self._ShowWarning(self.atft_string.ALERT_CONFIRM_PURGE_KEY):
+    if self.ShowWarning(self.atft_string.ALERT_CONFIRM_PURGE_KEY):
       self._CreateThread(self._PurgeKey)
 
   def ShowAlert(self, msg):
@@ -2778,17 +3181,6 @@ class Atft(wx.Frame):
     self.alert_dialog.CenterOnParent()
     self.alert_dialog.SetMessage(msg)
     self.alert_dialog.ShowModal()
-
-  def OnClose(self, event):
-    """This is the place for close callback, need to do cleanups.
-
-    Args:
-      event: The triggering event.
-    """
-    self._StoreConfigToFile()
-    # Stop the refresh timer on close.
-    self.StopRefresh()
-    self.Destroy()
 
   def _is_provision_steps_finished(self, provision_state):
     """Check if the target device has successfully finished provision steps.
@@ -2825,7 +3217,7 @@ class Atft(wx.Frame):
 
     """
     # All idle devices -> waiting.
-    for target_dev in self._GetTargetDevices():
+    for target_dev in self._GetAvailableDevices():
       if (target_dev.serial_number not in self.auto_dev_serials and
           not self._is_provision_steps_finished(target_dev.provision_state) and
           not ProvisionStatus.isFailed(target_dev.provision_status)
@@ -2880,7 +3272,7 @@ class Atft(wx.Frame):
       self.status_text.SetLabel(text)
       self.statusbar.Refresh()
 
-  def _ShowWarning(self, text):
+  def ShowWarning(self, text):
     """Show a warning to the user.
 
     Args:
@@ -2989,18 +3381,17 @@ class Atft(wx.Frame):
     self.Bind(self.select_file_event_bind, self._SelectFileEventHandler)
     self.Bind(self.save_file_event_bind, self._SaveFileEventHandler)
     self.Bind(self.update_mapping_status_bind, self._UpdateMappingStatusHandler)
-    self.Bind(self.map_usb_success_bind, self.MapUSBToSlotSuccessMainThread)
 
     i = 0
-    for dev_component in self.target_dev_components:
+    for dev_component in self.target_devs_components:
       Atft._BindEventRecursive(
           wx.EVT_LEFT_DOWN, dev_component.panel,
           lambda event, index=i : self._DeviceSelectHandler(event, index))
-      dev_component.panel.Bind(
-          wx.EVT_SET_FOCUS,
+      Atft._BindEventRecursive(
+          wx.EVT_SET_FOCUS, dev_component.panel,
           lambda event, index=i : self._DeviceFocusHandler(event, index))
-      dev_component.panel.Bind(
-          wx.EVT_KILL_FOCUS,
+      Atft._BindEventRecursive(
+          wx.EVT_KILL_FOCUS, dev_component.panel,
           lambda event, index=i : self._DeviceLostFocusHandler(event, index))
       i += 1
 
@@ -3015,7 +3406,7 @@ class Atft(wx.Frame):
     """
     if not self.sup_mode:
       return
-    dev_component = self.target_dev_components[index]
+    dev_component = self.target_devs_components[index]
     if not dev_component.active or not dev_component.serial_number:
       return
     title_background = dev_component.title_background
@@ -3036,7 +3427,7 @@ class Atft(wx.Frame):
       event: The triggering event.
       index: The index for the target device.
     """
-    dev_component = self.target_dev_components[index]
+    dev_component = self.target_devs_components[index]
     dev_component.panel.SetWindowStyleFlag(wx.BORDER_SUNKEN)
     dev_component.panel.GetParent().Refresh()
 
@@ -3047,7 +3438,7 @@ class Atft(wx.Frame):
       event: The triggering event.
       index: The index for the target device.
     """
-    dev_component = self.target_dev_components[index]
+    dev_component = self.target_devs_components[index]
     dev_component.panel.SetWindowStyleFlag(wx.BORDER_RAISED)
     dev_component.panel.GetParent().Refresh()
 
@@ -3110,22 +3501,49 @@ class Atft(wx.Frame):
     evt = Event(self.print_event, wx.ID_ANY, msg)
     wx.QueueEvent(self, evt)
 
-  def _StartOperation(self, operation, target):
+  def _StartOperation(self, operation, target, show_alert=True, blocking=False):
+    """Set the target to operating status, print out the start message.
+
+    This methods prevent two operations on the same device interleaving with
+    each other. If blocking is False, then this function would return False
+    if there is another interleaving operation running. Otherwise, this call
+    would block until the other operation finishes. This function would then
+    obtain the operation lock the target device. This function would also
+    pause the 'fastboot devices' refresh because that would interfere with any
+    other operations.
+
+    Args:
+      operation: The operation to start.
+      target: The target device.
+      show_alert: Whether to print alert message if another operation is
+        ongoing.
+      blocking: Whether to wait for the other operation.
+    Returns:
+      False if blocking is set to False and another operation is ongoing,
+      otherwise return True.
+    """
     if not target:
       self.PauseRefresh()
       return True
-    if target.operation_lock.acquire(False):
+    if target.operation_lock.acquire(blocking):
       target.operation = operation
       self._SendOperationStartEvent(operation, target)
       self.PauseRefresh()
       return True
 
-    self._SendAlertEvent(
-        'Target: ' + str(target) + ' is currently in another operation: '  +
-        target.operation + '. Please try again later')
+    if show_alert:
+      self._SendAlertEvent(
+          'Unable to start operation: ' + operation + ', ' +
+          'Target: ' + str(target) + ' is currently in another operation: '  +
+          target.operation + '. Please try again later')
     return False
 
   def _EndOperation(self, target):
+    """Clear the operation status and release the operation lock.
+
+    Args:
+      target: The target device.
+    """
     self.ResumeRefresh()
     if not target:
       return
@@ -3179,6 +3597,12 @@ class Atft(wx.Frame):
   def SendUpdateMappingEvent(self):
     """Send an event to indicate the mapping status need to be updated.
     """
+    self.mapping_mode = self.SINGLE_DEVICE_MODE
+    for i in range(TARGET_DEV_SIZE):
+      if self.device_usb_locations[i]:
+        self.mapping_mode = self.MULTIPLE_DEVICE_MODE
+        break
+    self._ChangeMappingMode()
     wx.QueueEvent(self, Event(self.update_mapping_status_event))
 
   def _AlertEventHandler(self, event):
@@ -3211,19 +3635,33 @@ class Atft(wx.Frame):
       if self.auto_prov and not self.atft_manager.GetATFADevice():
         # If ATFA unplugged during normal mode,
         # exit the mode with an alert.
+        self.autoprov_button.SetValue(False)
         self.OnLeaveAutoProv()
         # Add log here.
         self._SendAlertEvent('ATFA device unplugged, exit auto mode!')
-      if not self.auto_prov:
-        # If not already in auto provisioning mode, try enable it.
-        self.OnEnterAutoProv()
 
     # If in auto provisioning mode, handle the newly added devices.
     if self.auto_prov:
       self._HandleAutoProv()
 
+    if (not self.start_screen_shown and self.sup_mode and
+        self.checking_mapping_mode_lock.acquire(False)):
+      if not self.app_settings_dialog.IsShown():
+        # Check if multiple devices detected in SINGLE_DEVICE mode. We only
+        # check mapping mode if in supervisor mode, the welcome screen
+        # is not shown and not in settings.
+        self._CheckMappingMode()
+      self.checking_mapping_mode_lock.release()
+
     self._PrintAtfaDevice()
-    self._HandleATFADiscovery()
+
+    # Remove ignored target device if the device is unplugged
+    new_ignored_serials = sets.Set()
+    for serial in self.ignored_unmapped_device_serials:
+      if self.atft_manager.GetTargetDevice(serial):
+        new_ignored_serials.add(serial)
+    self.ignored_unmapped_device_serials = new_ignored_serials
+
     if self.last_target_list == self.atft_manager.target_devs:
       # Nothing changes, no need to refresh
       return
@@ -3232,6 +3670,51 @@ class Atft(wx.Frame):
     # the reference.
     self.last_target_list = self._CopyList(self.atft_manager.target_devs)
     self._PrintTargetDevices()
+
+  def _CheckMappingMode(self):
+    """Check if the current mapping mode need to change.
+
+    Check if the current mapping mode is single device mode, however, we find
+    multiple target devices, then we would need user to unplug a device or
+    change the mapping mode to multi device mode.
+    """
+    if self.mapping_mode == self.SINGLE_DEVICE_MODE:
+      if len(self.atft_manager.target_devs) > 1:
+        # We detected multiple target devices in single device mode.
+        while True:
+          if self.change_mapping_mode_dialog.ShowModal() == wx.ID_YES:
+            self.ChangeSettings(None)
+            self.app_settings_dialog.ShowUSBMappingSetting(None)
+            break
+          elif len(self.atft_manager.target_devs) <= 1:
+            break
+    else:
+      for target_dev in self.atft_manager.target_devs:
+        if target_dev.serial_number in self.ignored_unmapped_device_serials:
+          continue
+        if target_dev.location not in self.device_usb_locations:
+          if self.ShowWarning(self.atft_string.ALERT_TARGET_DEVICE_UNMAPPED):
+            self.ChangeSettings(None)
+            self.app_settings_dialog.ShowUSBMappingSetting(None)
+          # No matter user choose mapping or not, we would not ask again unless
+          # this device is unplugged.
+          self.ignored_unmapped_device_serials.add(target_dev.serial_number)
+
+  def _ChangeMappingMode(self):
+    """Change the mapping mode.
+
+    This would change the UI display according to the mapping mode. In single
+    device mode, a large panel would appear and the devices list would be
+    hidden, in multiple device mode, the user would see a six-slot devices
+    list.
+    """
+    for i in range(0, TARGET_DEV_SIZE):
+      self.target_devs_components[i].panel.Show(
+          self.mapping_mode == self.MULTIPLE_DEVICE_MODE)
+
+    self.unmapped_target_dev_component.panel.Show(
+        self.mapping_mode == self.SINGLE_DEVICE_MODE)
+    self.main_box.Layout()
 
   def _PrintAtfaDevice(self):
     """Print atfa device to atfa device output area.
@@ -3245,47 +3728,106 @@ class Atft(wx.Frame):
   def _PrintTargetDevices(self):
     """Print target devices to target device output area.
     """
-    target_devs = self.atft_manager.target_devs
-    for i in range(TARGET_DEV_SIZE):
+    target_devs = self._GetDisplayedDevices()
+    if self.mapping_mode == self.SINGLE_DEVICE_MODE:
       serial_text = ''
       status = None
       state = None
       serial_number = None
-      if self.device_usb_locations[i]:
-        self.target_dev_components[i].active = True
-        for target_dev in self.atft_manager.target_devs:
-          if target_dev.location == self.device_usb_locations[i]:
-            serial_number = target_dev.serial_number
-            serial_text = (
-                self.atft_string.FIELD_SERIAL_NUMBER +
-                ': ' + str(serial_number))
-            status = target_dev.provision_status
-            state = target_dev.provision_state
-      else:
-        self.target_dev_components[i].active = False
-      self._ShowTargetDevice(i, serial_number, serial_text, status, state)
+      if target_devs:
+        target_dev = target_devs[0]
+        serial_number = target_dev.serial_number
+        serial_text = '{}: {}'.format(
+            self.atft_string.FIELD_SERIAL_NUMBER, str(serial_number))
+        status = target_dev.provision_status
+        state = target_dev.provision_state
 
-  def _GetTargetDevices(self):
-    target_devs = []
+      self._ShowTargetDevice(
+          self.unmapped_target_dev_component, serial_number, serial_text,
+          status, state)
+    else:
+      target_dev_index = 0
+      for i in range(TARGET_DEV_SIZE):
+        serial_text = ''
+        status = None
+        state = None
+        serial_number = None
+        target_dev_component = self.target_devs_components[i]
+        if self.device_usb_locations[i]:
+          target_dev_component.active = True
+          if (target_dev_index < len(target_devs) and
+              (target_devs[target_dev_index].location ==
+               self.device_usb_locations[i])):
+            serial_number = target_devs[target_dev_index].serial_number
+            serial_text = '{}: {}'.format(
+                self.atft_string.FIELD_SERIAL_NUMBER, str(serial_number))
+            status = target_devs[target_dev_index].provision_status
+            state = target_devs[target_dev_index].provision_state
+            target_dev_index += 1
+        else:
+          target_dev_component.active = False
+        self._ShowTargetDevice(
+            target_dev_component, serial_number, serial_text, status, state)
+
+  def _GetDisplayedDevices(self):
+    """Get the list of target devices that are displayed.
+
+    If in single device mode, return the first target device.
+    If in multiple device mode, return the list of target devices that are
+    mapped to a UI slot. We only do operations to the target devices that are
+    displayed in the UI and ignore the rest of the unmapped target devices.
+
+    Returns:
+      A list of displayed target device objects.
+    """
+    if self.mapping_mode == self.SINGLE_DEVICE_MODE:
+      # If we have a single device already displayed and we still could find
+      # that device, than just return that device.
+      target_dev = self.atft_manager.GetTargetDevice(
+          self.unmapped_target_dev_component.serial_number)
+      if target_dev:
+        return [target_dev]
+      # Otherwise, we return the first available target devices. If there is
+      # more than one device, _CheckMappingMode would handle that.
+      if self.atft_manager.target_devs:
+        return self.atft_manager.target_devs[0:1]
+      # No target devices, return empty set.
+      return []
+
+    # If in multiple device mode, return the devices that have usb locations
+    # mapped to UI slots.
+    displayed_devs = []
     for target_dev in self.atft_manager.target_devs:
       for i in range(TARGET_DEV_SIZE):
         if (self.device_usb_locations[i] and
             target_dev.location == self.device_usb_locations[i]):
-          target_devs.append(target_dev)
-          break
-    return target_devs
+          displayed_devs.append(target_dev)
+    return displayed_devs
 
-  def _ShowTargetDevice(self, i, serial_number, serial_text, status, state):
+  def _GetAvailableDevices(self):
+    """Get the list of target devices that we could do operation to.
+
+    We would only be able to do operations to the target devices that are
+    displayed and also not rebooting.
+
+    Returns:
+      A list of available target device objects that we could do operation to.
+    """
+    displayed_devs = self._GetDisplayedDevices()
+    return [dev for dev in displayed_devs if
+            dev.provision_status != ProvisionStatus.REBOOT_IN_PROGRESS]
+
+  def _ShowTargetDevice(self, dev_component, serial_number, serial_text, status,
+                        state):
     """Display information about one target device.
 
     Args:
-      i: The slot index of the device to be displayed.
+      dev_component: The device component object to be displayed.
       serial_nubmer: The serial number of the device.
       serial_text: The serial number text to be displayed.
       status: The provision status.
       state: The provision state.
     """
-    dev_component = self.target_dev_components[i]
     if not dev_component.active:
       serial_text = self.atft_string.SERIAL_NOT_MAPPED
       dev_component.serial_text.SetForegroundColour(COLOR_LIGHT_GREY_TEXT)
@@ -3384,7 +3926,7 @@ class Atft(wx.Frame):
       warning_text = (
           filepath.encode('utf-8') +
           self.atft_string.ALERT_FILE_EXISTS)
-      if os.path.isfile(filepath) and not self._ShowWarning(warning_text):
+      if os.path.isfile(filepath) and not self.ShowWarning(warning_text):
         return
     callback(filepath)
 
@@ -3435,7 +3977,7 @@ class Atft(wx.Frame):
     if self.listing_device_lock.acquire(False):
       operation = 'List Devices'
       try:
-        self.atft_manager.ListDevices(self.sort_by)
+        self.atft_manager.ListDevices()
       except DeviceCreationException as e:
         self._HandleException('W', e, operation, e.devices)
       except OsVersionNotAvailableException as e:
@@ -3457,6 +3999,8 @@ class Atft(wx.Frame):
     """Update the number of keys left in ATFA.
 
     Update the number of keys left for the selected product in the ATFA device.
+    Note that this operation would possibly include downloading audit file
+    operation, so you should not call this function within any operation.
 
     Returns:
       Whether the check succeed or not.
@@ -3517,7 +4061,7 @@ class Atft(wx.Frame):
     pending_targets = []
     for serial in selected_serials:
       target = self.atft_manager.GetTargetDevice(serial)
-      if not target:
+      if not target or target.provision_status == ProvisionStatus.REBOOT_IN_PROGRESS:
         continue
       # Start state could be IDLE or FUSEVBOOT_FAILED
       if (self.test_mode or not target.provision_state.bootloader_locked):
@@ -3542,7 +4086,7 @@ class Atft(wx.Frame):
     """
     operation = 'Fuse bootloader verified boot key'
     serial = target.serial_number
-    if not self._StartOperation(operation, target):
+    if not self._StartOperation(operation, target, True, auto_prov):
       return
 
     try:
@@ -3573,7 +4117,7 @@ class Atft(wx.Frame):
         self._RebootTimeoutCallback(msg, lock)
 
       # Reboot the device to verify the bootloader is locked.
-      target.provision_status = ProvisionStatus.REBOOT_ING
+      target.provision_status = ProvisionStatus.REBOOT_IN_PROGRESS
       wx.QueueEvent(self, Event(self.dev_listed_event, wx.ID_ANY))
 
       # Reboot would change device status, so we disable reading device status
@@ -3582,7 +4126,7 @@ class Atft(wx.Frame):
         self.listing_device_lock.acquire()
         self.atft_manager.Reboot(
             target, self.reboot_timeout, LambdaSuccessCallback,
-            LambdaTimeoutCallback)
+            LambdaTimeoutCallback, self.skip_reboot)
       finally:
         self.listing_device_lock.release()
     except ProductNotSpecifiedException as e:
@@ -3639,7 +4183,8 @@ class Atft(wx.Frame):
     pending_targets = []
     for serial in selected_serials:
       target = self.atft_manager.GetTargetDevice(serial)
-      if not target:
+      if not target or (target.provision_status ==
+                        ProvisionStatus.REBOOT_IN_PROGRESS):
         return
       # Start state could be FUSEVBOOT_SUCCESS or REBOOT_SUCCESS
       # or FUSEATTR_FAILED
@@ -3655,14 +4200,15 @@ class Atft(wx.Frame):
     for target in pending_targets:
       self._FusePermAttrTarget(target)
 
-  def _FusePermAttrTarget(self, target):
+  def _FusePermAttrTarget(self, target, auto_prov=False):
     """Fuse the permanent attributes to the specific target device.
 
     Args:
       target: The target device DeviceInfo object.
+      auto_prov: Whether this operation is part of automatic operations.
     """
     operation = 'Fuse permanent attributes'
-    if not self._StartOperation(operation, target):
+    if not self._StartOperation(operation, target, True, auto_prov):
       return
 
     try:
@@ -3687,7 +4233,8 @@ class Atft(wx.Frame):
     pending_targets = []
     for serial in selected_serials:
       target = self.atft_manager.GetTargetDevice(serial)
-      if not target:
+      if not target or (target.provision_status ==
+                        ProvisionStatus.REBOOT_IN_PROGRESS):
         continue
       # Start state could be FUSEATTR_SUCCESS or LOCKAVB_FAIELD
       if (self.test_mode or(
@@ -3703,14 +4250,15 @@ class Atft(wx.Frame):
     for target in pending_targets:
       self._LockAvbTarget(target)
 
-  def _LockAvbTarget(self, target):
+  def _LockAvbTarget(self, target, auto_prov=False):
     """Lock android verified boot for the specific target device.
 
     Args:
       target: The target device DeviceInfo object.
+      auto_prov: Whether this operation is part of automatic operations.
     """
     operation = 'Lock android verified boot'
-    if not self._StartOperation(operation, target):
+    if not self._StartOperation(operation, target, True, auto_prov):
       return
 
     try:
@@ -3732,7 +4280,8 @@ class Atft(wx.Frame):
     pending_targets = []
     for serial in selected_serials:
       target = self.atft_manager.GetTargetDevice(serial)
-      if not target:
+      if not target or (target.provision_status ==
+                        ProvisionStatus.REBOOT_IN_PROGRESS):
         continue
       if (self.test_mode or target.provision_state.avb_locked):
         target.provision_status = ProvisionStatus.WAITING
@@ -3743,14 +4292,15 @@ class Atft(wx.Frame):
     for target in pending_targets:
       self._UnlockAvbTarget(target)
 
-  def _UnlockAvbTarget(self, target):
+  def _UnlockAvbTarget(self, target, auto_prov=False):
     """Unlock android verified boot for the specific target device.
 
     Args:
       target: The target device DeviceInfo object.
+      auto_prov: Whether this operation is part of automatic operations.
     """
     operation = 'Unlock android verified boot'
-    if not self._StartOperation(operation, target):
+    if not self._StartOperation(operation, target, True, auto_prov):
       return
 
     try:
@@ -3845,25 +4395,31 @@ class Atft(wx.Frame):
     self.first_key_alert_shown = False
     self.second_key_alert_shown = False
     for serial in selected_serials:
-      target_dev = self.atft_manager.GetTargetDevice(serial)
-      if not target_dev:
+      target = self.atft_manager.GetTargetDevice(serial)
+      if (not target or
+          target.provision_status == ProvisionStatus.REBOOT_IN_PROGRESS):
         continue
-      if target_dev.provision_status == ProvisionStatus.WAITING:
-        self._ProvisionTarget(target_dev, is_som_key)
+      if target.provision_status == ProvisionStatus.WAITING:
+        self._ProvisionTarget(target, is_som_key)
 
-  def _ProvisionTarget(self, target, is_som_key):
+  def _ProvisionTarget(self, target, is_som_key, auto_prov=False):
     """Provision the attestation key into the specific target.
 
     Args:
       target: The target to be provisioned.
       is_som_key: Whether provision som key (or product key).
+      auto_prov: Whether this operation is part of automatic operations.
     """
     operation = 'Product Attestation Key Provisioning'
     if is_som_key:
       operation = 'SoM Attestation Key Provisioning'
-    if not self._StartOperation(operation, target):
+    atfa_dev = self.atft_manager.GetATFADevice()
+    if not self._StartOperation(operation, target, True, auto_prov):
       return
+    if not self._StartOperation(operation, atfa_dev, True, auto_prov):
+     return
 
+    provision_failed = False
     try:
       self.atft_manager.Provision(target, is_som_key)
     except DeviceNotFoundException as e:
@@ -3872,11 +4428,15 @@ class Atft(wx.Frame):
       return
     except FastbootFailure as e:
       self._HandleException('E', e, operation, [target])
+      provision_failed = True
+    finally:
+      self._EndOperation(atfa_dev)
+      self._EndOperation(target)
+
+    if provision_failed:
       # If it fails, one key might also be used.
       self._UpdateKeysLeftInATFA()
       return
-    finally:
-      self._EndOperation(target)
 
     self._SendOperationSucceedEvent(operation, target)
     if not is_som_key:
@@ -3898,10 +4458,9 @@ class Atft(wx.Frame):
     self.auto_prov_lock.acquire()
     serial = target.serial_number
     i = 0
-    while not ProvisionStatus.isFailed(target.provision_status):
+    while True:
       target = self.atft_manager.GetTargetDevice(serial)
-      if not target:
-        # The target disappear somehow.
+      if not target or ProvisionStatus.isFailed(target.provision_status):
         break
       if not self.auto_prov:
         # Auto provision mode exited.
@@ -3916,30 +4475,32 @@ class Atft(wx.Frame):
         continue
       elif (not target.provision_state.avb_perm_attr_set and
             operation == 'FusePermAttr'):
-        self._FusePermAttrTarget(target)
+        self._FusePermAttrTarget(target, True)
         continue
       elif (not target.provision_state.avb_locked and operation == 'LockAvb'):
-        self._LockAvbTarget(target)
+        self._LockAvbTarget(target, True)
         continue
       elif (target.provision_state.avb_locked and operation == 'UnlockAvb'):
-        self._UnlockAvbTarget(target)
+        self._UnlockAvbTarget(target, True)
         continue
       elif (not target.provision_state.product_provisioned and
             operation == 'ProvisionProduct'):
         # Provision product key.
-        self._ProvisionTarget(target, False)
+        self._ProvisionTarget(target, False, True)
         if self._GetCachedATFAKeysLeft() == 0:
           # No keys left. If it's auto provisioning mode, exit.
           self._SendAlertEvent(self.atft_string.ALERT_NO_KEYS_LEFT_LEAVE_PROV)
+          self.autoprov_button.SetValue(False)
           self.OnLeaveAutoProv()
         continue
       elif (not target.provision_state.som_provisioned and
             operation == 'ProvisionSom'):
         # Provision som key.
-        self._ProvisionTarget(target, True)
+        self._ProvisionTarget(target, True, True)
         if self._GetCachedATFAKeysLeft() == 0:
           # No keys left. If it's auto provisioning mode, exit.
           self._SendAlertEvent(self.atft_string.ALERT_NO_KEYS_LEFT_LEAVE_PROV)
+          self.autoprov_button.SetValue(False)
           self.OnLeaveAutoProv()
 
     if target and self._is_provision_steps_finished(target.provision_state):
@@ -3951,29 +4512,46 @@ class Atft(wx.Frame):
   def _ProcessKeyCallback(self, pathname):
     self._CreateThread(self._ProcessKey, pathname)
 
-  def _ProcessKey(self, pathname):
+  def _ProcessKey(self, pathname, auto_process=False):
     """Ask ATFA device to store and process the stored keybundle.
 
     Args:
       pathname: The path name to the key bundle file.
+      auto_process: Whether this operation is automatic.
     """
     operation = 'ATFA device store and process key bundle'
     atfa_dev = self.atft_manager.GetATFADevice()
-    if not self._StartOperation(operation, atfa_dev):
+    show_alert = True
+    blocking = False
+    if auto_process:
+      # If this processing is trigger automatically, then there might be chance
+      # when another operation is ongoing. We would block this thread until
+      # there is no other operation and we could start the processing.
+      show_alert = False
+      blocking = True
+    if not self._StartOperation(operation, atfa_dev, show_alert, blocking):
       return
     try:
+      self.atft_manager.CheckDevice(atfa_dev)
       atfa_dev.Download(pathname)
       self.atft_manager.ProcessATFAKey()
       self._SendOperationSucceedEvent(operation)
 
     except DeviceNotFoundException as e:
+      if auto_process:
+        raise e
+        return
       e.SetMsg('No Available ATFA!')
       self._HandleException('W', e, operation)
       return
     except FastbootFailure as e:
+      if auto_process:
+        raise e
+        return
       self._HandleException('E', e, operation)
-      self._SendAlertEvent(
-          self.atft_string.ALERT_PROCESS_KEY_FAILURE + e.msg.encode('utf-8'))
+      if show_alert:
+        self._SendAlertEvent(
+            self.atft_string.ALERT_PROCESS_KEY_FAILURE + e.msg.encode('utf-8'))
       return
     finally:
       self._EndOperation(atfa_dev)
@@ -4025,7 +4603,6 @@ class Atft(wx.Frame):
       is_som_key = self.atft_manager.som_info is not None
       self.atft_manager.PurgeATFAKey(is_som_key)
       self._SendOperationSucceedEvent(operation)
-      self._UpdateKeysLeftInATFA()
     except ProductNotSpecifiedException as e:
       self._HandleException('W', e, operation)
       return
@@ -4040,14 +4617,16 @@ class Atft(wx.Frame):
       return
     finally:
       self._EndOperation(atfa_dev)
+    # Update the number of keys left, should be 0.
+    self._UpdateKeysLeftInATFA()
 
   def _GetRegFile(self, filepath):
-    self._CreateThread(self._GetFileFromATFA, filepath, 'reg', True)
+    self._CreateThread(self._GetFileFromATFA, filepath, 'reg', True, False)
 
-  def _GetAuditFile(self, filepath, show_alert=True):
-    self._CreateThread(self._GetFileFromATFA, filepath, 'audit', show_alert)
+  def _GetAuditFile(self, filepath):
+    self._CreateThread(self._GetFileFromATFA, filepath, 'audit', True, False)
 
-  def _GetFileFromATFA(self, filepath, file_type, show_alert):
+  def _GetFileFromATFA(self, filepath, file_type, show_alert, blocking):
     """Download a type of file from the ATFA device.
 
     Args:
@@ -4055,6 +4634,7 @@ class Atft(wx.Frame):
       file_type: The type of the file to be downloaded. Supported options are
         'reg'/'audit'.
       show_alert: Whether to display an alert if error happens.
+      blocking: Whether to block the operation on other pending operations.
     Returns:
       Whether this operation succeed.
     """
@@ -4069,7 +4649,7 @@ class Atft(wx.Frame):
       # Should not reach here.
       return False
     operation = 'ATFA device prepare and download ' + file_type + ' file'
-    if not self._StartOperation(operation, atfa_dev):
+    if not self._StartOperation(operation, atfa_dev, show_alert, blocking):
       return False
     try:
       filepath = filepath.encode('utf-8')
@@ -4109,19 +4689,24 @@ class Atft(wx.Frame):
       A list of serial numbers of the selected target devices.
     """
     selected_serials = []
-    i = 0
-    for dev_component in self.target_dev_components:
-      if self.device_usb_locations[i] and dev_component.selected:
-        selected_serials.append(dev_component.serial_number)
-      i += 1
+    if self.SINGLE_DEVICE_MODE == self.mapping_mode:
+      unmapped_component = self.unmapped_target_dev_component;
+      if unmapped_component.serial_number:
+        selected_serials.append(unmapped_component.serial_number)
+    else:
+      i = 0
+      for dev_component in self.target_devs_components:
+        if self.device_usb_locations[i] and dev_component.selected:
+          selected_serials.append(dev_component.serial_number)
+        i += 1
     return selected_serials
 
-  def MapUSBLocationToSlot(self, event):
+  def ManualMapUSBLocationToSlot(self, event):
     """The handler to map a USB location to an UI slot in the tool.
 
     This handler would be triggered if the 'map' button on the USB Location
-    Mapping interface is clicked. We need to wait for an ATFA device to appear
-    at a location and then map this location to a target device slot on the UI.
+    Mapping interface is clicked. It would map the connected Android Things
+    device to the selected UI slot.
 
     Args:
       event: The triggering event.
@@ -4135,120 +4720,72 @@ class Atft(wx.Frame):
       self._SendAlertEvent(self.atft_string.ALERT_NO_MAP_DEVICE_CHOSEN)
       return
 
-    self.ClearATFADiscoveryCallback()
-
     component = selected[0]
+    index = component.index
 
-    if self.device_usb_locations[component.index]:
+    if self.device_usb_locations[index]:
       # If this slot was already mapped, warn the user.
       warning_message = self.atft_string.ALERT_REMAP_SLOT_LOCATION(
           str(component.index + 1), self.device_usb_locations[component.index])
-      if not self._ShowWarning(warning_message):
+      if not self.ShowWarning(warning_message):
         return
 
-    # Need to call parent.layout to refresh
-    component.status.SetLabel(self.atft_string.STATUS_MAPPING)
-    component.status.GetParent().Layout()
-    component.status_wrapper.Layout()
-
-    success_callback = (
-        lambda location, component=component :
-        self.MapUSBToSlotSuccess(location, component))
-    fail_callback = (
-        lambda component=component : self.MapUSBToSlotTimeout(component))
-    # Wait for an ATFA device to show up at the selected slot.
-    self.wait_atfa_callback = RebootCallback(
-        self.atfa_reboot_timeout, success_callback, fail_callback)
-
-  def ClearATFADiscoveryCallback(self):
-    """Cancel a currently waiting for ATFA device and cancel the callback.
-    """
-    if not self.wait_atfa_callback:
+    if not self.atft_manager.target_devs:
+      self._SendAlertEvent(self.atft_string.ALERT_NO_TARGET_DEVICE)
       return
-    lock = self.wait_atfa_callback.lock
-    # If there's no callback current happening on this ATFA device, Release the
-    # lock and the structure allocated to it.
-    if lock and lock.acquire(False):
-      # Remember to release the lock when the success callback is finished.
-      self.wait_atfa_callback.Release()
 
-    # If some of the mapping status is 'mapping', change them to the correct
-    # status.
-    self.app_settings_dialog.UpdateMappingStatus()
-
-  def _HandleATFADiscovery(self):
-    """This function handles ATFA device discovery.
-
-    This function would call the success callback if an atfa device is found.
-    """
-    if not self.atft_manager.GetATFADevice() or not self.wait_atfa_callback:
+    if len(self.atft_manager.target_devs) > 1:
+      self._SendAlertEvent(self.atft_string.ALERT_MULTIPLE_TARGET_DEVICE)
       return
-    # If we are waiting for an ATFA and we find one.
-    lock = self.wait_atfa_callback.lock
-    location = self.atft_manager.GetATFADevice().location
-    if lock and lock.acquire(False):
-      self.wait_atfa_callback.success(location)
 
-  class MapUSBToSlotArgs(object):
+    location = self.atft_manager.target_devs[0].location
 
-    def __init__(self, location, index):
-      self.location = location
-      self.index = index
-
-  def MapUSBToSlotSuccess(self, location, component):
-    """The success callback for location mapping.
-
-    Note that we need to have UI operations and this callback would be called
-    within a different thread, thus we need to use event to let the
-    MapUSBToSlotSuccessMainThread to actually handles the callback.
-
-    Args:
-      location: The USB location to be mapped.
-      component: The UI component to be mapped to the location.
-    """
-    evt = Event(
-        self.map_usb_success_event, wx.ID_ANY,
-        self.MapUSBToSlotArgs(location, component.index))
-    wx.QueueEvent(self, evt)
-
-  def MapUSBToSlotSuccessMainThread(self, event):
-    """The success callback if we find an atfa device.
-
-    We map the selected slot to the location where we find the device. We also
-    release the resources after the callback.
-    """
-    location = event.GetValue().location
-    index = event.GetValue().index
     # Check if the location is already mounted to a slot, if so gives a warning
     # since this mapping would overwrite previous configuration.
     for i in range(TARGET_DEV_SIZE):
       if (self.device_usb_locations[i] and
-          self.device_usb_locations[i] == location and i != index):
+          self.device_usb_locations[i] == location and i != component.index):
         warning_text = self.atft_string.ALERT_REMAP_LOCATION_SLOT(
             self.device_usb_locations[i], str(i + 1))
-        if not self._ShowWarning(warning_text):
+        if not self.ShowWarning(warning_text):
           self.SendUpdateMappingEvent()
-          self.wait_atfa_callback.Release()
-          self.wait_atfa_callback = None
           return
         else:
           self.device_usb_locations[i] = None
 
     self.device_usb_locations[index] = location
     self.SendUpdateMappingEvent()
-    # Finished handling the success callback, release the callback lock.
-    self.wait_atfa_callback.Release()
-    self.wait_atfa_callback = None
 
-  def MapUSBToSlotTimeout(self, component):
-    """The callback when an ATFA device is not found before timeout.
+  def UnmapUSBLocationToSlot(self, event):
+    """The handler to unmap a UI slot from a mapped USB port.
 
-    This means the mapping operation times out.
+    This handler would be triggered if the 'unmap' button on the USB Location
+    Mapping interface is clicked. It would unmap a UI slot from a already mapped
+    USB port.
+
+    Args:
+      event: The triggering event.
     """
-    self._SendAlertEvent(self.atft_string.ALERT_MAP_DEVICE_TIMEOUT)
+
+    selected = [
+        dev_component
+            for dev_component in self.app_settings_dialog.dev_mapping_components
+            if dev_component.selected]
+
+    if not selected:
+      self._SendAlertEvent(self.atft_string.ALERT_NO_UNMAP_DEVICE_CHOSEN)
+      return
+
+    component = selected[0]
+    index = component.index
+
+    if self.device_usb_locations[index]:
+      # If this slot was already mapped, warn the user.
+      if not self.ShowWarning(self.atft_string.ALERT_UNMAP):
+        return
+
+    self.device_usb_locations[index] = None
     self.SendUpdateMappingEvent()
-    self.wait_atfa_callback.Release()
-    self.wait_atfa_callback = None
 
   def ChangeLanguage(self, language_text):
     """Change the language setting according to the selected language name.
@@ -4276,6 +4813,20 @@ class Atft(wx.Frame):
       self._HandleException('W', e)
       self._SendAlertEvent(self.atft_string.ALERT_WRONG_ORIG_PASSWORD)
       return False
+
+  def OnClose(self, event):
+    """This is the place for close callback, need to do cleanups.
+
+    Args:
+      event: The triggering event.
+    """
+    self._StoreConfigToFile()
+    # Stop the refresh timer on close.
+    self.StopRefresh()
+    # Stop automatic processing keys.
+    self.key_handler.StopProcessKey()
+    self.DeletePendingEvents()
+    self.Destroy()
 
 def main():
   app = wx.App()
