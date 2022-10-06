@@ -210,7 +210,7 @@ uint32_t inner_ca_request_product_serialized_size(
   return size;
 }
 
-uint32_t inner_ca_request_som_serialized_size() {
+uint32_t inner_ca_request_som_serialized_size(void) {
     return sizeof(AtapInnerCaRequestSom);
 }
 
