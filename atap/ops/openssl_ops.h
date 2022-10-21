@@ -43,7 +43,7 @@ class OpensslOps : public AtapOpsDelegate {
       AtapCurveType curve,
       const uint8_t other_public_key[ATAP_ECDH_KEY_LEN],
       uint8_t public_key[ATAP_ECDH_KEY_LEN],
-      uint8_t shared_secret[ATAP_ECDH_KEY_LEN]) override;
+      uint8_t shared_secret[ATAP_ECDH_SHARED_SECRET_LEN]) override;
 
   AtapResult aes_gcm_128_encrypt(const uint8_t* plaintext,
                                  uint32_t len,

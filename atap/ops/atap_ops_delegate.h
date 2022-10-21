@@ -69,7 +69,7 @@ class AtapOpsDelegate {
       AtapCurveType curve,
       const uint8_t other_public_key[ATAP_ECDH_KEY_LEN],
       uint8_t public_key[ATAP_ECDH_KEY_LEN],
-      uint8_t shared_secret[ATAP_ECDH_KEY_LEN]) = 0;
+      uint8_t shared_secret[ATAP_ECDH_SHARED_SECRET_LEN]) = 0;
 
   virtual AtapResult aes_gcm_128_encrypt(
       const uint8_t* plaintext,
